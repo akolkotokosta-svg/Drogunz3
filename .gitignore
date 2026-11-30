@@ -1,0 +1,31 @@
+# Unreal Engine generated folders (rebuilt automatically)
+Binaries/
+DerivedDataCache/
+Intermediate/
+Saved/
+Build/
+Plugins/**/Binaries/
+Plugins/**/Intermediate/
+
+# IDE / project files (regenerated from the .uproject)
+.vs/
+.vscode/
+.idea/
+*.sln
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
+
+# Packaged builds and crash dumps
+*.pak
+*.dmp
+
+# OS junk
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# Personal Claude Code settings (not shared)
+.claude/settings.local.json
