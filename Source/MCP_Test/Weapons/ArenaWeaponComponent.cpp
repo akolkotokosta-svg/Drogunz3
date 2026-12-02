@@ -114,6 +114,7 @@ void UArenaWeaponComponent::LoadClasses()
 void UArenaWeaponComponent::BeginPlay()
 {
 	Super::BeginPlay();
+	GArenaDebugAim = false; // a test aim override (Arena.Aim) must never survive into a new Play session
 	LoadClasses();
 	EquipSlot(0, StartingWeapon, 0);
 	ActiveSlot = 0;
