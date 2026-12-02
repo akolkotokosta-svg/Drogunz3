@@ -177,7 +177,7 @@ FArenaWeaponMods UArenaWeaponComponent::GlobalMods() const
 	const AActor* O = GetOwner();
 	FArenaWeaponMods M;
 	M.DamageMult = FMath::Max(0.1f, GetFloatProp(O, TEXT("BulletDamage"), 10.f) / 10.f);
-	M.IntervalMult = FMath::Clamp(GetFloatProp(O, TEXT("FireInterval"), 0.15f) / 0.15f, 0.3f, 3.f);
+	M.IntervalMult = FMath::Clamp(GetFloatProp(O, TEXT("FireInterval"), 0.15f) / 0.15f, 0.5f, 3.f); // fire rate capped at 2x
 	M.ProjectilesAdd = FMath::Max(0, FMath::RoundToInt(GetFloatProp(O, TEXT("ProjectileCount"), 1.f)) - 1);
 	M.BouncesAdd = FMath::Max(0, FMath::RoundToInt(GetFloatProp(O, TEXT("BulletBounces"), 0.f)));
 	return M;

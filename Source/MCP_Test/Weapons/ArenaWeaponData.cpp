@@ -526,6 +526,14 @@ namespace ArenaWeaponData
 		{
 			S.Pellets += M.PelletsAdd;
 			S.ExtraProjectiles = FMath::Max(0, M.ProjectilesAdd);
+			// Balance (2026-12-02): each extra projectile adds 40 % total damage, not a full copy.
+			// The damage is split across the fan, so Twin Shot = 1.4x, Hydra = 1.8x.
+			const bool bUsesFan = S.Mode != EArenaFireMode::Melee && S.Mode != EArenaFireMode::Cone;
+			if (bUsesFan && S.ExtraProjectiles > 0)
+			{
+				const float E = (float)S.ExtraProjectiles;
+				S.Damage *= (1.f + 0.4f * E) / (1.f + E);
+			}
 		}
 		return S;
 	}
