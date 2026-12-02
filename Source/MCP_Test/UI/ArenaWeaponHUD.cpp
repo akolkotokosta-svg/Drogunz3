@@ -1,0 +1,142 @@
+#include "ArenaWeaponHUD.h"
+#include "Blueprint/WidgetTree.h"
+#include "Components/CanvasPanel.h"
+#include "Components/CanvasPanelSlot.h"
+#include "Components/HorizontalBox.h"
+#include "Components/HorizontalBoxSlot.h"
+#include "Components/ProgressBar.h"
+#include "Components/SizeBox.h"
+#include "Components/TextBlock.h"
+#include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
+
+UTextBlock* UArenaWeaponHUD::MakeText(float Size, const FLinearColor& Color)
+{
+	UTextBlock* T = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
+	FSlateFontInfo Font = T->GetFont();
+	Font.Size = Size;
+	Font.OutlineSettings.OutlineSize = 2;
+	Font.OutlineSettings.OutlineColor = FLinearColor(0.f, 0.f, 0.f, 0.9f);
+	T->SetFont(Font);
+	T->SetColorAndOpacity(FSlateColor(Color));
+	return T;
+}
+
+TSharedRef<SWidget> UArenaWeaponHUD::RebuildWidget()
+{
+	if (WidgetTree && !WidgetTree->RootWidget)
+	{
+		UCanvasPanel* Root = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), TEXT("Root"));
+		WidgetTree->RootWidget = Root;
+		Root->SetVisibility(ESlateVisibility::HitTestInvisible); // never blocks clicks
+
+		// ---- Weapon panel, bottom right ----
+		UVerticalBox* Panel = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
+		UCanvasPanelSlot* PS = Root->AddChildToCanvas(Panel);
+		PS->SetAnchors(FAnchors(1.f, 1.f));
+		PS->SetAlignment(FVector2D(1.f, 1.f));
+		PS->SetPosition(FVector2D(-40.f, -36.f));
+		PS->SetAutoSize(true);
+
+		OtherText = MakeText(13.f, FLinearColor(0.65f, 0.65f, 0.7f));
+		Panel->AddChildToVerticalBox(OtherText)->SetPadding(FMargin(0, 0, 0, 6));
+
+		UHorizontalBox* NameRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass());
+		Panel->AddChildToVerticalBox(NameRow);
+		NameText = MakeText(24.f, FLinearColor::White);
+		NameRow->AddChildToHorizontalBox(NameText);
+		LevelText = MakeText(15.f, FLinearColor(1.f, 0.8f, 0.2f));
+		NameRow->AddChildToHorizontalBox(LevelText)->SetVerticalAlignment(VAlign_Bottom);
+		GigaText = MakeText(15.f, FLinearColor(1.f, 0.25f, 0.85f));
+		NameRow->AddChildToHorizontalBox(GigaText)->SetVerticalAlignment(VAlign_Bottom);
+
+		VariantText = MakeText(12.f, FLinearColor::White);
+		Panel->AddChildToVerticalBox(VariantText);
+
+		// Mastery XP bar (thin, gold)
+		USizeBox* XPBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
+		XPBox->SetWidthOverride(320.f);
+		XPBox->SetHeightOverride(4.f);
+		XPBar = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass());
+		XPBar->SetFillColorAndOpacity(FLinearColor(1.f, 0.8f, 0.2f));
+		XPBox->AddChild(XPBar);
+		Panel->AddChildToVerticalBox(XPBox)->SetPadding(FMargin(0, 3, 0, 6));
+
+		AmmoText = MakeText(22.f, FLinearColor::White);
+		Panel->AddChildToVerticalBox(AmmoText);
+
+		USizeBox* BarBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
+		BarBox->SetWidthOverride(320.f);
+		BarBox->SetHeightOverride(10.f);
+		Bar = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass());
+		BarBox->AddChild(Bar);
+		Panel->AddChildToVerticalBox(BarBox)->SetPadding(FMargin(0, 2, 0, 2));
+
+		BarLabel = MakeText(12.f, FLinearColor(0.85f, 0.85f, 0.9f));
+		Panel->AddChildToVerticalBox(BarLabel);
+
+		PromptText = MakeText(16.f, FLinearColor(1.f, 0.45f, 0.3f));
+		Panel->AddChildToVerticalBox(PromptText);
+
+		// ---- Toasts, bottom centre ----
+		UVerticalBox* Toasts = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
+		UCanvasPanelSlot* TS = Root->AddChildToCanvas(Toasts);
+		TS->SetAnchors(FAnchors(0.5f, 1.f));
+		TS->SetAlignment(FVector2D(0.5f, 1.f));
+		TS->SetPosition(FVector2D(0.f, -150.f));
+		TS->SetAutoSize(true);
+		for (int32 i = 0; i < 3; ++i)
+		{
+			ToastTexts[i] = MakeText(20.f, FLinearColor::White);
+			ToastTexts[i]->SetJustification(ETextJustify::Center);
+			ToastTexts[i]->SetVisibility(ESlateVisibility::Collapsed);
+			Toasts->AddChildToVerticalBox(ToastTexts[i])->SetHorizontalAlignment(HAlign_Center);
+		}
+	}
+	return Super::RebuildWidget();
+}
+
+void UArenaWeaponHUD::Refresh(const UArenaWeaponComponent::FHudState& S)
+{
+	if (!NameText) return;
+	NameText->SetText(FText::FromString(S.Name));
+	NameText->SetColorAndOpacity(FSlateColor(S.Color));
+	LevelText->SetText(FText::FromString(FString::Printf(TEXT("   LV %d"), S.Level)));
+	GigaText->SetText(FText::FromString(S.bGiga ? TEXT("  GIGA") : TEXT("")));
+	VariantText->SetText(FText::FromString(S.Variant));
+	VariantText->SetColorAndOpacity(FSlateColor(S.VariantColor));
+	XPBar->SetPercent(S.LevelProgress);
+	AmmoText->SetText(FText::FromString(S.AmmoText));
+	Bar->SetPercent(S.Bar);
+	Bar->SetFillColorAndOpacity(S.BarColor);
+	BarLabel->SetText(FText::FromString(S.BarLabel));
+	OtherText->SetText(FText::FromString(S.OtherSlot));
+	PromptText->SetText(FText::FromString(S.Prompt));
+}
+
+void UArenaWeaponHUD::ShowToast(const FString& Text, const FLinearColor& Color)
+{
+	if (!ToastTexts[0]) return;
+	// Newest on top, older ones move down.
+	for (int32 i = 2; i > 0; --i)
+	{
+		ToastTexts[i]->SetText(ToastTexts[i - 1]->GetText());
+		ToastTexts[i]->SetColorAndOpacity(ToastTexts[i - 1]->GetColorAndOpacity());
+		ToastTimes[i] = ToastTimes[i - 1];
+	}
+	ToastTexts[0]->SetText(FText::FromString(Text));
+	ToastTexts[0]->SetColorAndOpacity(FSlateColor(Color));
+	ToastTimes[0] = 2.8f;
+}
+
+void UArenaWeaponHUD::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
+{
+	Super::NativeTick(MyGeometry, InDeltaTime);
+	for (int32 i = 0; i < 3; ++i)
+	{
+		if (!ToastTexts[i]) continue;
+		ToastTimes[i] = FMath::Max(0.f, ToastTimes[i] - InDeltaTime);
+		ToastTexts[i]->SetVisibility(ToastTimes[i] > 0.f ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		ToastTexts[i]->SetRenderOpacity(FMath::Clamp(ToastTimes[i] / 0.6f, 0.f, 1.f));
+	}
+}

@@ -1,0 +1,2039 @@
+#include "ArenaWeaponComponent.h"
+#include "ArenaWeaponData.h"
+#include "ArenaProjectile.h"
+#include "ArenaFX.h"
+#include "MCP_Test.h"
+#include "UI/ArenaWeaponHUD.h"
+#include "UI/ArenaArmoryWidget.h"
+
+#include "Blueprint/UserWidget.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/InputComponent.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/DamageType.h"
+#include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
+#include "Kismet/GameplayStatics.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
+
+// ============================================================================ reflection helpers
+// The player is a Blueprint, so its variables are read by name.
+namespace
+{
+	float GetFloatProp(const UObject* Obj, FName Name, float Default)
+	{
+		if (!Obj) return Default;
+		const FProperty* Prop = Obj->GetClass()->FindPropertyByName(Name);
+		if (const FDoubleProperty* D = CastField<FDoubleProperty>(Prop)) return (float)D->GetPropertyValue_InContainer(Obj);
+		if (const FFloatProperty* F = CastField<FFloatProperty>(Prop)) return F->GetPropertyValue_InContainer(Obj);
+		if (const FIntProperty* I = CastField<FIntProperty>(Prop)) return (float)I->GetPropertyValue_InContainer(Obj);
+		return Default;
+	}
+
+	void SetFloatProp(UObject* Obj, FName Name, float Value)
+	{
+		if (!Obj) return;
+		FProperty* Prop = Obj->GetClass()->FindPropertyByName(Name);
+		if (FDoubleProperty* D = CastField<FDoubleProperty>(Prop)) D->SetPropertyValue_InContainer(Obj, Value);
+		else if (FFloatProperty* F = CastField<FFloatProperty>(Prop)) F->SetPropertyValue_InContainer(Obj, Value);
+	}
+
+	bool GetBoolProp(const UObject* Obj, FName Name)
+	{
+		if (!Obj) return false;
+		const FBoolProperty* B = CastField<FBoolProperty>(Obj->GetClass()->FindPropertyByName(Name));
+		return B ? B->GetPropertyValue_InContainer(Obj) : false;
+	}
+
+	UObject* GetObjectProp(const UObject* Obj, FName Name)
+	{
+		if (!Obj) return nullptr;
+		const FObjectPropertyBase* P = CastField<FObjectPropertyBase>(Obj->GetClass()->FindPropertyByName(Name));
+		return P ? P->GetObjectPropertyValue_InContainer(Obj) : nullptr;
+	}
+
+	/** Calls a Blueprint function with no parameters or one number parameter. */
+	void CallBPFunction(UObject* Obj, FName Function, float Arg, bool bHasArg)
+	{
+		if (!Obj) return;
+		UFunction* Fn = Obj->FindFunction(Function);
+		if (!Fn) return;
+		if (Fn->ParmsSize == 0)
+		{
+			Obj->ProcessEvent(Fn, nullptr);
+			return;
+		}
+		uint8* Buffer = (uint8*)FMemory_Alloca(Fn->ParmsSize);
+		FMemory::Memzero(Buffer, Fn->ParmsSize);
+		for (TFieldIterator<FProperty> It(Fn); It && It->HasAnyPropertyFlags(CPF_Parm); ++It)
+		{
+			if (!bHasArg) break;
+			if (FDoubleProperty* D = CastField<FDoubleProperty>(*It)) { D->SetPropertyValue_InContainer(Buffer, Arg); break; }
+			if (FFloatProperty* F = CastField<FFloatProperty>(*It)) { F->SetPropertyValue_InContainer(Buffer, Arg); break; }
+		}
+		Obj->ProcessEvent(Fn, Buffer);
+	}
+
+	FVector Flat(const FVector& V) { return FVector(V.X, V.Y, 0.f); }
+
+	FVector RotateYaw(const FVector& V, float Degrees) { return V.RotateAngleAxis(Degrees, FVector::UpVector); }
+
+	const FLinearColor Gold(1.f, 0.8f, 0.2f);
+
+	// Dev-only aim override (console Arena.Aim <yaw>), for testing without a mouse.
+	bool GArenaDebugAim = false;
+	float GArenaDebugAimYaw = 0.f;
+	const FLinearColor GigaPink(1.f, 0.25f, 0.85f);
+}
+
+// ============================================================================ setup
+UArenaWeaponComponent::UArenaWeaponComponent()
+{
+	PrimaryComponentTick.bCanEverTick = true;
+	PrimaryComponentTick.TickGroup = TG_PrePhysics;
+}
+
+void UArenaWeaponComponent::LoadClasses()
+{
+	EnemyClass = LoadClass<APawn>(nullptr, TEXT("/Game/Arena/Blueprints/BP_Enemy.BP_Enemy_C"));
+	BossClass = LoadClass<APawn>(nullptr, TEXT("/Game/Arena/Blueprints/BP_Boss.BP_Boss_C"));
+	DirectorClass = LoadClass<AActor>(nullptr, TEXT("/Game/Arena/Blueprints/Endless/BP_EndlessDirector.BP_EndlessDirector_C"));
+	ImpactFX = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/Arena/FX/NS_ImpactSparks.NS_ImpactSparks"));
+	MuzzleFX = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/Arena/FX/NS_MuzzleSparks.NS_MuzzleSparks"));
+	if (!EnemyClass)
+	{
+		UE_LOG(LogArenaWeapons, Warning, TEXT("BP_Enemy not found: weapons can't find enemies."));
+	}
+}
+
+void UArenaWeaponComponent::BeginPlay()
+{
+	Super::BeginPlay();
+	LoadClasses();
+	EquipSlot(0, StartingWeapon, 0);
+	ActiveSlot = 0;
+}
+
+void UArenaWeaponComponent::EndPlay(const EEndPlayReason::Type Reason)
+{
+	for (TObjectPtr<AArenaFX>& Beam : LaserBeams)
+	{
+		if (Beam) Beam->Destroy();
+		Beam = nullptr;
+	}
+	if (Hud) Hud->RemoveFromParent();
+	if (Armory) Armory->RemoveFromParent();
+	Super::EndPlay(Reason);
+}
+
+void UArenaWeaponComponent::TryBindInput()
+{
+	if (bInputBound) return;
+	APawn* Pawn = Cast<APawn>(GetOwner());
+	if (!Pawn || !Pawn->InputComponent) return;
+	UInputComponent* IC = Pawn->InputComponent;
+	IC->BindAction("Reload", IE_Pressed, this, &UArenaWeaponComponent::Reload);
+	IC->BindAction("SwapWeapon", IE_Pressed, this, &UArenaWeaponComponent::OnSwapPressed);
+	IC->BindAction("WeaponSlot1", IE_Pressed, this, &UArenaWeaponComponent::OnSlot1Pressed);
+	IC->BindAction("WeaponSlot2", IE_Pressed, this, &UArenaWeaponComponent::OnSlot2Pressed);
+	bInputBound = true;
+}
+
+void UArenaWeaponComponent::OnSwapPressed() { SwapWeapon(); }
+void UArenaWeaponComponent::OnSlot1Pressed() { SelectSlot(0); }
+void UArenaWeaponComponent::OnSlot2Pressed() { SelectSlot(1); }
+
+float UArenaWeaponComponent::Now() const
+{
+	return GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
+}
+
+bool UArenaWeaponComponent::IsPlayerDead() const
+{
+	return GetBoolProp(GetOwner(), TEXT("bDead"));
+}
+
+// ============================================================================ progress & stats
+FArenaWeaponProgress& UArenaWeaponComponent::ProgressOf(EArenaWeapon Type)
+{
+	return Progress.FindOrAdd(Type);
+}
+
+const FArenaWeaponProgress& UArenaWeaponComponent::ProgressOf(EArenaWeapon Type) const
+{
+	const FArenaWeaponProgress* P = Progress.Find(Type);
+	return P ? *P : DefaultProgress;
+}
+
+FArenaWeaponMods UArenaWeaponComponent::GlobalMods() const
+{
+	// Cards, meta upgrades and Bloodrush all change these player variables, so every weapon
+	// benefits from them. Base values: BulletDamage 10, FireInterval 0.15.
+	const AActor* O = GetOwner();
+	FArenaWeaponMods M;
+	M.DamageMult = FMath::Max(0.1f, GetFloatProp(O, TEXT("BulletDamage"), 10.f) / 10.f);
+	M.IntervalMult = FMath::Clamp(GetFloatProp(O, TEXT("FireInterval"), 0.15f) / 0.15f, 0.3f, 3.f);
+	M.ProjectilesAdd = FMath::Max(0, FMath::RoundToInt(GetFloatProp(O, TEXT("ProjectileCount"), 1.f)) - 1);
+	M.BouncesAdd = FMath::Max(0, FMath::RoundToInt(GetFloatProp(O, TEXT("BulletBounces"), 0.f)));
+	return M;
+}
+
+FArenaWeaponStats UArenaWeaponComponent::StatsOf(EArenaWeapon Type) const
+{
+	FArenaWeaponStats S = ArenaWeaponData::Compute(Type, ProgressOf(Type), GlobalMods());
+	S.FanAngle = GetFloatProp(GetOwner(), TEXT("SpreadAngle"), 10.f);
+	return S;
+}
+
+EArenaWeapon UArenaWeaponComponent::GetActiveWeapon() const
+{
+	return Active().Type;
+}
+
+void UArenaWeaponComponent::ResetSlotState(FArenaSlot& S, bool bFull)
+{
+	const FArenaWeaponStats St = StatsOf(S.Type);
+	S.Ammo = bFull ? St.Mag : S.Ammo;
+	S.Heat = 0.f;
+	S.bOverheated = false;
+	S.bReloading = false;
+	S.bActiveReloadTried = false;
+	S.bBonusMag = false;
+	S.Spin = 0.f;
+	S.Bloom = 0.f;
+	S.RechargeAccum = 0.f;
+	S.ShotCounter = 0;
+	S.Combo = 0;
+	S.NextFireTime = Now() + 0.2f;
+}
+
+void UArenaWeaponComponent::EquipSlot(int32 Slot, EArenaWeapon Type, int32 Variant)
+{
+	Slot = FMath::Clamp(Slot, 0, 1);
+	FArenaWeaponProgress& P = ProgressOf(Type);
+	P.bEverOwned = true;
+	P.Variant = Variant;
+	FArenaSlot& S = Slots[Slot];
+	S.bValid = true;
+	S.Type = Type;
+	ResetSlotState(S, true);
+	if (Slot == ActiveSlot)
+	{
+		bCharging = false;
+		SetMoveFactor(1.f);
+	}
+}
+
+void UArenaWeaponComponent::SelectSlot(int32 Slot)
+{
+	if (Slot == ActiveSlot || !Slots[Slot].bValid) return;
+	FArenaSlot& Old = Active();
+	if (Old.bReloading && ArenaWeaponData::Get(Old.Type).Base.Reload != EArenaReloadStyle::Heat)
+	{
+		Old.bReloading = false; // swapping cancels a reload
+	}
+	bCharging = false;
+	SetMoveFactor(1.f);
+	for (TObjectPtr<AArenaFX>& Beam : LaserBeams)
+	{
+		if (Beam) Beam->SetActorHiddenInGame(true);
+	}
+	ActiveSlot = Slot;
+	Active().NextFireTime = FMath::Max(Active().NextFireTime, Now() + 0.25f);
+	if (bTriggerHeld)
+	{
+		TriggerDownTime = Now();
+	}
+}
+
+void UArenaWeaponComponent::SwapWeapon()
+{
+	SelectSlot(1 - ActiveSlot);
+}
+
+void UArenaWeaponComponent::GiveWeapon(EArenaWeapon Type, int32 Variant)
+{
+	int32 Slot = ActiveSlot;
+	if (!Slots[0].bValid) Slot = 0;
+	else if (!Slots[1].bValid) Slot = 1;
+	EquipSlot(Slot, Type, Variant);
+	if (Slot != ActiveSlot)
+	{
+		SelectSlot(Slot);
+	}
+}
+
+// ============================================================================ tick
+void UArenaWeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+	UWorld* World = GetWorld();
+	ACharacter* Char = Cast<ACharacter>(GetOwner());
+	if (!World || !Char) return;
+
+	// Enemy list for this frame (all BP_Enemy children: chasers, swarmers, shooters, chargers, hunters, nests, boss).
+	Enemies.Reset();
+	if (EnemyClass)
+	{
+		for (TActorIterator<APawn> It(World, EnemyClass); It; ++It)
+		{
+			if (!It->IsActorBeingDestroyed())
+			{
+				Enemies.Add(*It);
+			}
+		}
+	}
+
+	TryBindInput();
+	APlayerController* PC = Cast<APlayerController>(Char->GetController());
+	if (!Hud && PC && PC->IsLocalController())
+	{
+		Hud = CreateWidget<UArenaWeaponHUD>(PC, UArenaWeaponHUD::StaticClass());
+		if (Hud)
+		{
+			Hud->AddToViewport(5);
+		}
+	}
+
+	LifestealBudget = FMath::Min(8.f, LifestealBudget + 8.f * DeltaTime);
+	TickStatus(DeltaTime);
+
+	// Deferred explosions (kill blasts, inferno) so chains never recurse inside a damage loop.
+	if (PendingBlasts.Num() > 0)
+	{
+		TArray<FPendingBlast> Blasts = MoveTemp(PendingBlasts);
+		PendingBlasts.Reset();
+		for (const FPendingBlast& B : Blasts)
+		{
+			BlastDepth = B.Depth;
+			Explode(B.Center, B.Radius, B.Damage, B.Weapon, 1.5f, B.Color, B.bInferno ? 14.f : 0.f, B.bInferno ? 2.5f : 0.f);
+		}
+		BlastDepth = 0;
+	}
+
+	if (IsPlayerDead())
+	{
+		bTriggerHeld = false;
+		bCharging = false;
+		SetMoveFactor(1.f);
+		for (TObjectPtr<AArenaFX>& Beam : LaserBeams)
+		{
+			if (Beam) Beam->SetActorHiddenInGame(true);
+		}
+		if (Hud) Hud->Refresh(BuildHudState());
+		return;
+	}
+
+	// Passive refill of the holstered weapon (heat cools, railgun cells recharge).
+	FArenaSlot& Other = Slots[1 - ActiveSlot];
+	if (Other.bValid)
+	{
+		const FArenaWeaponStats OSt = StatsOf(Other.Type);
+		if (OSt.Reload == EArenaReloadStyle::Heat)
+		{
+			Other.Heat = FMath::Max(0.f, Other.Heat - OSt.CoolRate * DeltaTime);
+			if (Other.Heat <= 0.f) { Other.bOverheated = false; Other.bReloading = false; }
+		}
+		else if (OSt.Reload == EArenaReloadStyle::Recharge && Other.Ammo < OSt.Mag)
+		{
+			Other.RechargeAccum += DeltaTime;
+			if (Other.RechargeAccum >= OSt.ReloadTime) { Other.RechargeAccum = 0.f; ++Other.Ammo; }
+		}
+		Other.Spin = FMath::Max(0.f, Other.Spin - DeltaTime);
+	}
+
+	FArenaSlot& S = Active();
+	if (S.bValid)
+	{
+		const FArenaWeaponStats St = StatsOf(S.Type);
+		if (bTriggerHeld || bCharging)
+		{
+			UpdateAim(DeltaTime);
+		}
+		TickReload(S, St, DeltaTime);
+		TickFiring(S, St, DeltaTime);
+	}
+
+	TickArmoryWatch(DeltaTime);
+
+	if (Hud)
+	{
+		Hud->Refresh(BuildHudState());
+	}
+}
+
+bool UArenaWeaponComponent::UpdateAim(float DeltaTime)
+{
+	ACharacter* Char = Cast<ACharacter>(GetOwner());
+	if (!Char) return false;
+	APlayerController* PC = Cast<APlayerController>(Char->GetController());
+	FVector Dir = Char->GetActorForwardVector();
+	FVector WorldLoc, WorldDir;
+	if (PC && PC->DeprojectMousePositionToWorld(WorldLoc, WorldDir) && FMath::Abs(WorldDir.Z) > KINDA_SMALL_NUMBER)
+	{
+		// Same aim as the Blueprint: mouse ray against a flat plane at the character's height.
+		const FVector Loc = Char->GetActorLocation();
+		const float T = (Loc.Z - WorldLoc.Z) / WorldDir.Z;
+		if (T > 0.f)
+		{
+			const FVector Hit = WorldLoc + WorldDir * T;
+			const FVector D = Flat(Hit - Loc);
+			if (D.Size() > 1.f)
+			{
+				Dir = D;
+			}
+		}
+	}
+	if (GArenaDebugAim)
+	{
+		Dir = FRotator(0.f, GArenaDebugAimYaw, 0.f).Vector();
+	}
+	AimDir = Flat(Dir).GetSafeNormal();
+	if (AimDir.IsNearlyZero()) AimDir = FVector::ForwardVector;
+	Char->SetActorRotation(AimDir.Rotation());
+	if (UCharacterMovementComponent* CMC = Char->GetCharacterMovement())
+	{
+		CMC->bOrientRotationToMovement = false;
+	}
+	return true;
+}
+
+FVector UArenaWeaponComponent::MuzzleLocation() const
+{
+	const AActor* O = GetOwner();
+	return O->GetActorLocation() + AimDir * GetFloatProp(O, TEXT("MuzzleOffset"), 75.f);
+}
+
+// ============================================================================ trigger & reload
+void UArenaWeaponComponent::SetTriggerHeld(bool bHeld)
+{
+	if (bHeld == bTriggerHeld) return;
+	bTriggerHeld = bHeld;
+	if (bHeld) OnTriggerPressed();
+	else OnTriggerReleased();
+}
+
+void UArenaWeaponComponent::OnTriggerPressed()
+{
+	TriggerDownTime = Now();
+	UpdateAim(0.f);
+	FArenaSlot& S = Active();
+	if (!S.bValid || IsPlayerDead()) return;
+	const FArenaWeaponStats St = StatsOf(S.Type);
+	if (St.Mode == EArenaFireMode::Rail)
+	{
+		if (S.Ammo >= 1 && Now() >= S.NextFireTime)
+		{
+			bCharging = true;
+			ChargeStart = Now();
+		}
+	}
+	else if (St.Mode == EArenaFireMode::Melee)
+	{
+		bCharging = true;
+		ChargeStart = Now();
+	}
+	else if (St.Reload == EArenaReloadStyle::Manual && S.Ammo <= 0 && !S.bReloading)
+	{
+		Toast(TEXT("EMPTY - PRESS R"), FLinearColor(1.f, 0.4f, 0.3f));
+	}
+}
+
+void UArenaWeaponComponent::OnTriggerReleased()
+{
+	FArenaSlot& S = Active();
+	if (S.bValid && bCharging && !IsPlayerDead())
+	{
+		const FArenaWeaponStats St = StatsOf(S.Type);
+		if (St.Mode == EArenaFireMode::Rail)
+		{
+			ReleaseRail(S, St);
+		}
+		else if (St.Mode == EArenaFireMode::Melee)
+		{
+			MeleeRelease(S, St, Now() - ChargeStart);
+		}
+	}
+	bCharging = false;
+	SetMoveFactor(1.f);
+}
+
+void UArenaWeaponComponent::Reload()
+{
+	FArenaSlot& S = Active();
+	if (!S.bValid || IsPlayerDead()) return;
+	StartReload(S, StatsOf(S.Type), true);
+}
+
+void UArenaWeaponComponent::StartReload(FArenaSlot& S, const FArenaWeaponStats& St, bool bManual)
+{
+	const float T = Now();
+	const bool bGiga = ProgressOf(S.Type).bGiga;
+	switch (St.Reload)
+	{
+	case EArenaReloadStyle::Magazine:
+	case EArenaReloadStyle::Manual:
+	{
+		if ((S.Type == EArenaWeapon::Pistol || S.Type == EArenaWeapon::Minigun) && bGiga) return; // bottomless
+		if (S.bReloading)
+		{
+			// Assault rifle: active reload. Gold zone = 42-62% of the bar.
+			if (bManual && S.Type == EArenaWeapon::AssaultRifle && !S.bActiveReloadTried)
+			{
+				S.bActiveReloadTried = true;
+				const float Frac = (T - S.ReloadStart) / FMath::Max(0.01f, S.ReloadEnd - S.ReloadStart);
+				if (Frac >= 0.42f && Frac <= 0.62f)
+				{
+					S.Ammo = St.Mag;
+					S.bReloading = false;
+					S.bBonusMag = true;
+					Toast(TEXT("PERFECT RELOAD  +25% DAMAGE"), Gold);
+					CallOwnerFunction(TEXT("AddShake"), 4.f, true);
+				}
+				else
+				{
+					S.ReloadEnd += 0.5f;
+					Toast(TEXT("JAMMED"), FLinearColor(1.f, 0.3f, 0.2f));
+				}
+			}
+			return;
+		}
+		if (S.Ammo >= St.Mag) return;
+		float Time = St.ReloadTime;
+		if (S.Type == EArenaWeapon::Pistol && S.Ammo > 0) Time *= 0.6f; // tactical reload
+		S.bReloading = true;
+		S.bActiveReloadTried = false;
+		S.bBonusMag = false;
+		S.ReloadStart = T;
+		S.ReloadEnd = T + Time;
+		break;
+	}
+	case EArenaReloadStyle::PerRound:
+		if (S.bReloading || S.Ammo >= St.Mag) return;
+		S.bReloading = true;
+		S.ReloadStart = T;
+		S.ReloadEnd = T + St.ReloadTime;
+		break;
+	case EArenaReloadStyle::Heat:
+		// Manual vent (laser, plasma). The flamethrower just refills on its own.
+		if (St.ReloadTime <= 0.f || S.bReloading || S.Heat <= 0.f) return;
+		S.bReloading = true;
+		S.ReloadStart = T;
+		S.ReloadEnd = T + St.ReloadTime;
+		break;
+	default:
+		break;
+	}
+}
+
+void UArenaWeaponComponent::TickReload(FArenaSlot& S, const FArenaWeaponStats& St, float Dt)
+{
+	const float T = Now();
+	switch (St.Reload)
+	{
+	case EArenaReloadStyle::Magazine:
+	case EArenaReloadStyle::Manual:
+		if (S.bReloading && T >= S.ReloadEnd)
+		{
+			S.bReloading = false;
+			S.Ammo = St.Mag;
+		}
+		if (St.Reload == EArenaReloadStyle::Magazine && !S.bReloading && S.Ammo <= 0)
+		{
+			StartReload(S, St, false);
+		}
+		break;
+	case EArenaReloadStyle::PerRound:
+		if (S.bReloading && T >= S.ReloadEnd)
+		{
+			S.Ammo = FMath::Min(St.Mag, S.Ammo + 1);
+			if (S.Ammo >= St.Mag)
+			{
+				S.bReloading = false;
+			}
+			else
+			{
+				S.ReloadStart = T;
+				S.ReloadEnd = T + St.ReloadTime;
+			}
+		}
+		// Reload as soon as you stop shooting with a partial tube, or when empty.
+		if (!S.bReloading && S.Ammo < St.Mag && (S.Ammo <= 0 || (!bTriggerHeld && T - S.LastFireTime > 0.35f)))
+		{
+			StartReload(S, St, false);
+		}
+		break;
+	case EArenaReloadStyle::Heat:
+	{
+		if (S.bReloading)
+		{
+			if (T >= S.ReloadEnd)
+			{
+				S.bReloading = false;
+				S.Heat = 0.f;
+				S.bOverheated = false;
+			}
+			break;
+		}
+		const bool bIdle = T - S.LastFireTime > 0.25f || !bTriggerHeld;
+		if (bIdle || S.bOverheated)
+		{
+			S.Heat = FMath::Max(0.f, S.Heat - St.CoolRate * Dt * (S.bOverheated ? 0.8f : 1.f));
+		}
+		// Flamethrower resumes at 40% fuel, the laser only once fully cooled.
+		const float Resume = S.Type == EArenaWeapon::Flamethrower ? 60.f : 0.f;
+		if (S.bOverheated && S.Heat <= Resume)
+		{
+			S.bOverheated = false;
+		}
+		break;
+	}
+	case EArenaReloadStyle::Recharge:
+		if (S.Ammo < St.Mag && !bCharging)
+		{
+			S.RechargeAccum += Dt;
+			if (S.RechargeAccum >= St.ReloadTime)
+			{
+				S.RechargeAccum = 0.f;
+				++S.Ammo;
+			}
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+bool UArenaWeaponComponent::HasAmmo(const FArenaSlot& S, const FArenaWeaponStats& St) const
+{
+	switch (St.Reload)
+	{
+	case EArenaReloadStyle::Magazine:
+	case EArenaReloadStyle::Manual:
+		return S.Ammo > 0 && !S.bReloading;
+	case EArenaReloadStyle::PerRound:
+		return S.Ammo > 0; // firing interrupts loading
+	case EArenaReloadStyle::Heat:
+		return !S.bOverheated && !S.bReloading;
+	case EArenaReloadStyle::Recharge:
+		return S.Ammo >= 1;
+	default:
+		return true;
+	}
+}
+
+void UArenaWeaponComponent::ConsumeAmmo(FArenaSlot& S, const FArenaWeaponStats& St, int32 Count)
+{
+	const bool bGiga = ProgressOf(S.Type).bGiga;
+	if (bGiga && (S.Type == EArenaWeapon::Pistol || S.Type == EArenaWeapon::Minigun)) return;
+	switch (St.Reload)
+	{
+	case EArenaReloadStyle::Magazine:
+	case EArenaReloadStyle::Manual:
+	case EArenaReloadStyle::PerRound:
+	case EArenaReloadStyle::Recharge:
+		S.Ammo = FMath::Max(0, S.Ammo - Count);
+		if (St.Reload == EArenaReloadStyle::PerRound) S.bReloading = false;
+		if (St.Reload == EArenaReloadStyle::Manual && S.Ammo <= 0)
+		{
+			Toast(TEXT("PRESS R TO RELOAD"), FLinearColor(1.f, 0.6f, 0.3f));
+		}
+		break;
+	case EArenaReloadStyle::Heat:
+		S.Heat += St.HeatPerShot * Count;
+		if (S.Heat >= 100.f)
+		{
+			S.Heat = 100.f;
+			S.bOverheated = true;
+			if (S.Type == EArenaWeapon::Plasma)
+			{
+				S.bReloading = true; // forced vent
+				S.ReloadStart = Now();
+				S.ReloadEnd = Now() + St.ReloadTime;
+			}
+			Toast(S.Type == EArenaWeapon::Flamethrower ? TEXT("OUT OF FUEL") : TEXT("OVERHEATED"), FLinearColor(1.f, 0.35f, 0.2f));
+		}
+		break;
+	default:
+		break;
+	}
+	S.LastFireTime = Now();
+}
+
+// ============================================================================ firing
+void UArenaWeaponComponent::TickFiring(FArenaSlot& S, const FArenaWeaponStats& St, float Dt)
+{
+	const float T = Now();
+	const bool bGiga = ProgressOf(S.Type).bGiga;
+	FeedbackTimer -= Dt;
+
+	switch (St.Mode)
+	{
+	case EArenaFireMode::Projectile:
+	case EArenaFireMode::Hitscan:
+	{
+		float Interval = St.Interval;
+		bool bCanFire = bTriggerHeld;
+		if (S.Type == EArenaWeapon::Minigun)
+		{
+			// Barrels spin up while held and keep spinning for a moment after release.
+			if (bTriggerHeld)
+			{
+				S.Spin = bGiga ? 1.f : FMath::Min(1.f, S.Spin + Dt / FMath::Max(0.05f, St.ChargeTime));
+			}
+			else
+			{
+				S.Spin = FMath::Max(0.f, S.Spin - Dt * 0.8f);
+			}
+			Interval = FMath::Lerp(St.Interval, St.Interval * 0.27f, S.Spin);
+			bCanFire = bTriggerHeld && S.Spin >= 0.2f;
+			SetMoveFactor(bTriggerHeld ? St.MoveMult : 1.f);
+		}
+		S.Bloom = bTriggerHeld ? S.Bloom : FMath::Max(0.f, S.Bloom - Dt * 2.5f);
+
+		int32 Shots = 0;
+		while (bCanFire && T >= S.NextFireTime && Shots < 3)
+		{
+			if (!HasAmmo(S, St))
+			{
+				break;
+			}
+			if (St.Mode == EArenaFireMode::Hitscan)
+			{
+				FireHitscan(S, St);
+			}
+			else
+			{
+				FireProjectileWeapon(S, St);
+			}
+			if (T - S.NextFireTime > Interval)
+			{
+				S.NextFireTime = T;
+			}
+			S.NextFireTime += Interval;
+			++Shots;
+		}
+		break;
+	}
+	case EArenaFireMode::Beam:
+		TickBeam(S, St, bTriggerHeld && HasAmmo(S, St));
+		break;
+	case EArenaFireMode::Cone:
+	{
+		int32 Shots = 0;
+		while (bTriggerHeld && HasAmmo(S, St) && T >= S.NextFireTime && Shots < 3)
+		{
+			FireCone(S, St);
+			if (T - S.NextFireTime > St.Interval) S.NextFireTime = T;
+			S.NextFireTime += St.Interval;
+			++Shots;
+		}
+		break;
+	}
+	case EArenaFireMode::Rail:
+		if (bCharging)
+		{
+			SetMoveFactor(St.MoveMult);
+			const float Frac = (T - ChargeStart) / FMath::Max(0.05f, St.ChargeTime);
+			if (Frac >= 1.f && FeedbackTimer <= 0.f)
+			{
+				FeedbackTimer = 0.25f;
+				CallOwnerFunction(TEXT("AddShake"), 1.5f, true); // "ready" hum
+			}
+		}
+		break;
+	case EArenaFireMode::Melee:
+		if (bCharging)
+		{
+			SetMoveFactor(0.8f);
+		}
+		break;
+	}
+}
+
+bool UArenaWeaponComponent::RollCrit(const FArenaWeaponStats& St) const
+{
+	return St.CritChance > 0.f && FMath::FRand() < St.CritChance;
+}
+
+void UArenaWeaponComponent::FireProjectileWeapon(FArenaSlot& S, const FArenaWeaponStats& St)
+{
+	const EArenaWeapon Type = S.Type;
+	const bool bGiga = ProgressOf(Type).bGiga;
+	const FVector Origin = MuzzleLocation();
+
+	// Double barrel giga: both barrels at once.
+	int32 Shells = 1;
+	if (Type == EArenaWeapon::DoubleBarrel && bGiga)
+	{
+		Shells = FMath::Min(2, FMath::Max(1, S.Ammo));
+	}
+	const bool bLastRound = Type == EArenaWeapon::Revolver && S.Ammo == 1;
+	ConsumeAmmo(S, St, Shells);
+	++S.ShotCounter;
+
+	const float BaseDamage = St.Damage * (S.bBonusMag ? 1.25f : 1.f);
+	const float SpreadNow = St.Spread + St.Bloom * S.Bloom;
+	const int32 Fans = 1 + St.ExtraProjectiles;
+	for (int32 F = 0; F < Fans; ++F)
+	{
+		const float FanYaw = (F - (Fans - 1) * 0.5f) * St.FanAngle;
+		const int32 Pellets = St.Pellets * Shells;
+		for (int32 P = 0; P < Pellets; ++P)
+		{
+			const bool bCrit = RollCrit(St) || bLastRound;
+			const float Dmg = BaseDamage * (bCrit ? St.CritMult : 1.f);
+			const float Yaw = FanYaw + FMath::FRandRange(-SpreadNow * 0.5f, SpreadNow * 0.5f);
+			const float SpeedScale = Pellets > 1 ? FMath::FRandRange(0.85f, 1.1f) : 1.f;
+			SpawnProjectile(Type, St, Origin, RotateYaw(AimDir, Yaw), Dmg, bCrit, 0, SpeedScale);
+		}
+	}
+
+	// ---- Per-weapon extras ----
+	if (Type == EArenaWeapon::Pistol && bGiga && S.ShotCounter % 6 == 0)
+	{
+		for (int32 i = 0; i < 5; ++i)
+		{
+			SpawnProjectile(Type, St, Origin, RotateYaw(AimDir, (i - 2) * 9.f), BaseDamage, false);
+		}
+	}
+	if (Type == EArenaWeapon::AssaultRifle && bGiga && S.ShotCounter % 8 == 0)
+	{
+		FArenaWeaponStats G = StatsOf(EArenaWeapon::GrenadeLauncher);
+		G.Damage = St.Damage * 4.f;
+		G.Radius = 220.f;
+		SpawnProjectile(EArenaWeapon::GrenadeLauncher, G, Origin, AimDir, G.Damage, false);
+	}
+	if (Type == EArenaWeapon::DoubleBarrel)
+	{
+		if (ACharacter* Char = Cast<ACharacter>(GetOwner()))
+		{
+			Char->LaunchCharacter(-AimDir * 650.f * Shells, true, false); // recoil jump
+		}
+	}
+	S.Bloom = FMath::Min(1.f, S.Bloom + 0.08f);
+	FireFeedback(St);
+}
+
+void UArenaWeaponComponent::SpawnProjectile(EArenaWeapon Type, const FArenaWeaponStats& St, const FVector& Origin, const FVector& Dir,
+	float Damage, bool bCrit, int32 ExtraPierce, float SpeedScale)
+{
+	UWorld* World = GetWorld();
+	if (!World) return;
+	const bool bGiga = ProgressOf(Type).bGiga;
+	FActorSpawnParameters Params;
+	Params.Owner = GetOwner();
+	Params.Instigator = Cast<APawn>(GetOwner());
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AArenaProjectile* P = World->SpawnActor<AArenaProjectile>(AArenaProjectile::StaticClass(), Origin, Dir.Rotation(), Params);
+	if (!P) return;
+
+	P->Weapon = this;
+	P->WeaponType = Type;
+	P->Damage = Damage;
+	P->bCrit = bCrit;
+	P->PierceLeft = St.Pierce + ExtraPierce + ((bCrit && Type == EArenaWeapon::Revolver) ? 2 : 0);
+	P->BouncesLeft = St.Bounces;
+	P->Radius = St.Radius;
+	P->Knockback = St.Knockback;
+	P->Fuse = St.Fuse;
+	P->Color = St.Color;
+	P->BurnDps = St.BurnDps;
+	P->BurnTime = St.BurnTime;
+	P->HitRadius = 10.f * St.ProjScale;
+
+	float Speed = St.ProjSpeed * SpeedScale;
+	FVector Velocity = Dir * Speed;
+	float Lifetime = St.Range / FMath::Max(100.f, Speed);
+	switch (Type)
+	{
+	case EArenaWeapon::GrenadeLauncher:
+		P->ClusterCount = bGiga ? 5 : 0;
+		P->BouncesLeft = 0;
+		Velocity = Dir * Speed * FMath::Cos(FMath::DegreesToRadians(22.f)) + FVector::UpVector * Speed * FMath::Sin(FMath::DegreesToRadians(22.f));
+		Lifetime = St.Fuse + 1.f;
+		break;
+	case EArenaWeapon::Rocket:
+		P->ClusterCount = bGiga ? 4 : 0;
+		break;
+	case EArenaWeapon::Plasma:
+		P->PassDamageFraction = 0.5f;
+		P->bSingularity = bGiga;
+		P->HitRadius = 35.f;
+		P->PierceLeft = 999;
+		break;
+	case EArenaWeapon::SMG:
+		P->bHoming = bGiga;
+		break;
+	default:
+		break;
+	}
+	P->Launch(Velocity, St.Gravity, Lifetime, St.ProjScale * (bCrit ? 1.25f : 1.f));
+}
+
+void UArenaWeaponComponent::FireHitscan(FArenaSlot& S, const FArenaWeaponStats& St)
+{
+	const bool bGiga = ProgressOf(S.Type).bGiga;
+	ConsumeAmmo(S, St, 1);
+	const FVector Origin = MuzzleLocation();
+	const int32 Fans = 1 + St.ExtraProjectiles;
+	for (int32 F = 0; F < Fans; ++F)
+	{
+		const FVector Dir = RotateYaw(AimDir, (F - (Fans - 1) * 0.5f) * St.FanAngle);
+		TArray<APawn*> Hits;
+		FVector End;
+		LineHits(Origin, Dir, St.Range, 18.f, bGiga, Hits, End);
+		const int32 MaxHits = St.Pierce + 1;
+		for (int32 i = 0; i < Hits.Num() && i < MaxHits; ++i)
+		{
+			APawn* Enemy = Hits[i];
+			// "First blood": double damage to an enemy that hasn't been hurt yet.
+			const float HP = GetFloatProp(Enemy, TEXT("Health"), 0.f);
+			const float MaxHP = GetFloatProp(Enemy, TEXT("MaxHP"), HP);
+			const bool bFresh = HP > 0.f && HP >= MaxHP - 0.5f;
+			const float Dmg = St.Damage * (bFresh ? 2.f : 1.f) * (S.bBonusMag ? 1.25f : 1.f);
+			if (i == MaxHits - 1 && Hits.Num() > MaxHits)
+			{
+				End = Enemy->GetActorLocation();
+				End.Z = Origin.Z;
+			}
+			DealHit(Enemy, Dmg, bFresh, S.Type, GetOwner(), Origin, St.Knockback, 0.f, 0.f);
+		}
+		AArenaFX::SpawnBeam(GetWorld(), Origin, End, bGiga ? 16.f : 9.f, St.Color, 0.2f);
+		SpawnImpact(End, -Dir, 1.2f);
+	}
+	FireFeedback(St);
+}
+
+void UArenaWeaponComponent::TickBeam(FArenaSlot& S, const FArenaWeaponStats& St, bool bFiringNow)
+{
+	const bool bGiga = ProgressOf(S.Type).bGiga;
+	const int32 NumBeams = FMath::Clamp((bGiga ? 3 : 1) + St.ExtraProjectiles, 1, 3);
+	UWorld* World = GetWorld();
+	if (!bFiringNow)
+	{
+		for (TObjectPtr<AArenaFX>& Beam : LaserBeams)
+		{
+			if (Beam) Beam->SetActorHiddenInGame(true);
+		}
+		return;
+	}
+
+	const float T = Now();
+	const bool bDamageTick = T >= S.NextFireTime;
+	if (bDamageTick)
+	{
+		S.NextFireTime = T + St.Interval;
+	}
+	const FVector Origin = MuzzleLocation();
+	const float Flicker = FMath::FRandRange(0.8f, 1.2f);
+	for (int32 B = 0; B < 3; ++B)
+	{
+		if (!LaserBeams[B] && World)
+		{
+			FActorSpawnParameters P;
+			P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			LaserBeams[B] = World->SpawnActor<AArenaFX>(AArenaFX::StaticClass(), FTransform(Origin), P);
+		}
+		AArenaFX* Beam = LaserBeams[B];
+		if (!Beam) continue;
+		if (B >= NumBeams)
+		{
+			Beam->SetActorHiddenInGame(true);
+			continue;
+		}
+		const float Yaw = NumBeams > 1 ? (B - (NumBeams - 1) * 0.5f) * 14.f : 0.f;
+		const FVector Dir = RotateYaw(AimDir, Yaw);
+		TArray<APawn*> Hits;
+		FVector End;
+		LineHits(Origin, Dir, St.Range, 22.f, false, Hits, End);
+		Beam->SetBeam(Origin, End, 9.f * Flicker);
+		Beam->SetColor(St.Color, 45.f);
+		Beam->SetActorHiddenInGame(false);
+		if (bDamageTick)
+		{
+			for (APawn* Enemy : Hits)
+			{
+				const bool bCrit = RollCrit(St);
+				DealHit(Enemy, St.Damage * (bCrit ? St.CritMult : 1.f), bCrit, S.Type, GetOwner(), Origin, 0.f, 0.f, 0.f);
+			}
+			if (Hits.Num() == 0 && FMath::FRand() < 0.3f)
+			{
+				SpawnImpact(End, -Dir, 0.5f);
+			}
+		}
+	}
+	if (bDamageTick)
+	{
+		ConsumeAmmo(S, St, 1);
+		if (FeedbackTimer <= 0.f)
+		{
+			FeedbackTimer = 0.25f;
+			FireFeedback(St, true);
+		}
+	}
+}
+
+void UArenaWeaponComponent::FireCone(FArenaSlot& S, const FArenaWeaponStats& St)
+{
+	ConsumeAmmo(S, St, 1);
+	const FVector Origin = MuzzleLocation();
+	const FVector Base = GetOwner()->GetActorLocation();
+	const float CosHalf = FMath::Cos(FMath::DegreesToRadians(St.Spread));
+	for (const TWeakObjectPtr<APawn>& Ptr : TArray<TWeakObjectPtr<APawn>>(Enemies))
+	{
+		APawn* Enemy = Ptr.Get();
+		if (!Enemy || Enemy->IsActorBeingDestroyed()) continue;
+		const FVector To = Flat(Enemy->GetActorLocation() - Base);
+		const float Dist = To.Size();
+		const float R = EnemyRadius(Enemy);
+		if (Dist > St.Range + R) continue;
+		const bool bClose = Dist < R + 60.f;
+		if (!bClose && FVector::DotProduct(To / FMath::Max(Dist, 1.f), AimDir) < CosHalf - R / FMath::Max(Dist, 1.f)) continue;
+		if (!HasLineOfSight(Origin, Enemy->GetActorLocation())) continue;
+		DealHit(Enemy, St.Damage, false, S.Type, Enemy, Origin, 0.f, St.BurnDps, St.BurnTime);
+	}
+	// Flame puffs
+	for (int32 i = 0; i < 2; ++i)
+	{
+		const FVector Dir = RotateYaw(AimDir, FMath::FRandRange(-St.Spread, St.Spread) * 0.8f);
+		const FLinearColor C = FMath::Lerp(St.Color, FLinearColor(1.f, 0.85f, 0.3f), FMath::FRand() * 0.5f);
+		AArenaFX::SpawnPuff(GetWorld(), Origin, Dir * St.Range * 2.4f, 55.f, C, 0.32f);
+	}
+	if (FeedbackTimer <= 0.f)
+	{
+		FeedbackTimer = 0.3f;
+		FireFeedback(St, true);
+	}
+}
+
+void UArenaWeaponComponent::ReleaseRail(FArenaSlot& S, const FArenaWeaponStats& St)
+{
+	if (S.Ammo < 1) return;
+	const float T = Now();
+	const bool bGiga = ProgressOf(S.Type).bGiga;
+	const float Frac = FMath::Clamp((T - ChargeStart) / FMath::Max(0.05f, St.ChargeTime), 0.f, 1.f);
+	const bool bFull = Frac >= 0.999f;
+	const float Dmg = St.Damage * FMath::Lerp(0.15f, 1.f, Frac);
+	UpdateAim(0.f);
+	const FVector Origin = MuzzleLocation();
+	const int32 Rails = FMath::Clamp(((bGiga && bFull) ? 3 : 1) + St.ExtraProjectiles, 1, 5);
+	const FVector Side = FVector::CrossProduct(AimDir, FVector::UpVector);
+	for (int32 R = 0; R < Rails; ++R)
+	{
+		const FVector Start = Origin + Side * ((R - (Rails - 1) * 0.5f) * 70.f);
+		TArray<APawn*> Hits;
+		FVector End;
+		LineHits(Start, AimDir, St.Range, 26.f, bFull, Hits, End);
+		for (APawn* Enemy : Hits)
+		{
+			DealHit(Enemy, Dmg, bFull, S.Type, GetOwner(), Start, St.Knockback * (0.5f + Frac), 0.f, 0.f);
+		}
+		AArenaFX::SpawnBeam(GetWorld(), Start, End, 8.f + 24.f * Frac, St.Color, 0.32f);
+		SpawnImpact(End, -AimDir, 1.f + Frac);
+	}
+	ConsumeAmmo(S, St, 1);
+	S.RechargeAccum = 0.f;
+	S.NextFireTime = T + St.Interval;
+	FArenaWeaponStats Feel = St;
+	Feel.Shake = St.Shake * (0.3f + Frac);
+	FireFeedback(Feel);
+	if (bFull)
+	{
+		if (ACharacter* Char = Cast<ACharacter>(GetOwner()))
+		{
+			Char->LaunchCharacter(-AimDir * 400.f, true, false);
+		}
+	}
+}
+
+void UArenaWeaponComponent::MeleeRelease(FArenaSlot& S, const FArenaWeaponStats& St, float HeldTime)
+{
+	const float T = Now();
+	if (T < S.NextFireTime) return;
+	const bool bGiga = ProgressOf(S.Type).bGiga;
+	ACharacter* Char = Cast<ACharacter>(GetOwner());
+	UpdateAim(0.f);
+	const float LungeThreshold = FMath::Max(0.22f, St.ChargeTime * 0.35f);
+
+	if (HeldTime >= St.ChargeTime)
+	{
+		// Ground slam
+		const FVector Center = Char ? Char->GetActorLocation() : MuzzleLocation();
+		Explode(Center, St.Radius, St.Damage * 4.5f, S.Type, St.Knockback * 2.f, St.Color);
+		CallOwnerFunction(TEXT("HitStop"), 0.06f, true);
+		S.NextFireTime = T + 0.6f;
+		S.Combo = 0;
+		Toast(TEXT("GROUND SLAM"), St.Color);
+	}
+	else if (HeldTime >= LungeThreshold)
+	{
+		// Charged lunge punch
+		if (Char) Char->LaunchCharacter(AimDir * 1500.f, true, false);
+		const bool bCrit = RollCrit(St);
+		MeleeArc(St, St.Damage * 3.5f * (bCrit ? St.CritMult : 1.f), St.Range * 1.7f, 55.f, St.Knockback * 2.f, bCrit);
+		S.NextFireTime = T + 0.45f;
+		S.Combo = 0;
+	}
+	else
+	{
+		// Jab combo: 1, 2, finisher
+		S.Combo = (T - S.LastComboTime < 0.9f) ? (S.Combo % 3) + 1 : 1;
+		S.LastComboTime = T;
+		const bool bFinisher = S.Combo == 3;
+		const bool bCrit = RollCrit(St);
+		const float Dmg = St.Damage * (bFinisher ? 2.2f : 1.f) * (bCrit ? St.CritMult : 1.f);
+		if (Char) Char->LaunchCharacter(AimDir * (bFinisher ? 600.f : 350.f), true, false);
+		MeleeArc(St, Dmg, St.Range * (bFinisher ? 1.15f : 1.f), St.Spread, St.Knockback * (bFinisher ? 2.f : 1.f), bCrit);
+		if (bFinisher && bGiga && Char)
+		{
+			Explode(Char->GetActorLocation() + AimDir * 150.f, 260.f, St.Damage * 1.5f, S.Type, St.Knockback * 1.5f, GigaPink);
+		}
+		S.NextFireTime = T + St.Interval;
+	}
+	ConsumeAmmo(S, St, 0);
+	FireFeedback(St);
+}
+
+void UArenaWeaponComponent::MeleeArc(const FArenaWeaponStats& St, float Damage, float Range, float HalfAngleDeg, float Knock, bool bCrit)
+{
+	const AActor* O = GetOwner();
+	const FVector Base = O->GetActorLocation();
+	const float CosHalf = FMath::Cos(FMath::DegreesToRadians(HalfAngleDeg));
+	int32 Landed = 0;
+	for (const TWeakObjectPtr<APawn>& Ptr : TArray<TWeakObjectPtr<APawn>>(Enemies))
+	{
+		APawn* Enemy = Ptr.Get();
+		if (!Enemy || Enemy->IsActorBeingDestroyed()) continue;
+		const FVector To = Flat(Enemy->GetActorLocation() - Base);
+		const float Dist = To.Size();
+		const float R = EnemyRadius(Enemy);
+		if (Dist > Range + R) continue;
+		if (Dist > R + 40.f && FVector::DotProduct(To / FMath::Max(Dist, 1.f), AimDir) < CosHalf) continue;
+		DealHit(Enemy, Damage, bCrit, EArenaWeapon::Gloves, const_cast<AActor*>(O), Base, Knock, 0.f, 0.f);
+		++Landed;
+	}
+	AArenaFX::SpawnBlast(GetWorld(), Base + AimDir * Range * 0.6f, Range * 0.45f, bCrit ? Gold : St.Color, 0.14f);
+	if (Landed > 0)
+	{
+		CallOwnerFunction(TEXT("HitStop"), 0.035f, true);
+	}
+}
+
+// ============================================================================ hit detection
+float UArenaWeaponComponent::EnemyRadius(const APawn* Enemy)
+{
+	if (const ACharacter* C = Cast<ACharacter>(Enemy))
+	{
+		if (const UCapsuleComponent* Cap = C->GetCapsuleComponent())
+		{
+			return Cap->GetScaledCapsuleRadius();
+		}
+	}
+	return 40.f;
+}
+
+APawn* UArenaWeaponComponent::FindNearestEnemy(const FVector& From, float MaxDist, const TSet<TWeakObjectPtr<AActor>>* Exclude) const
+{
+	APawn* Best = nullptr;
+	float BestDist = MaxDist;
+	for (const TWeakObjectPtr<APawn>& Ptr : Enemies)
+	{
+		APawn* Enemy = Ptr.Get();
+		if (!Enemy || Enemy->IsActorBeingDestroyed()) continue;
+		if (Exclude && Exclude->Contains(TWeakObjectPtr<AActor>(Enemy))) continue;
+		const float D = FVector::Dist2D(From, Enemy->GetActorLocation());
+		if (D < BestDist)
+		{
+			BestDist = D;
+			Best = Enemy;
+		}
+	}
+	return Best;
+}
+
+void UArenaWeaponComponent::PullEnemies(const FVector& Center, float Radius, float Strength)
+{
+	for (const TWeakObjectPtr<APawn>& Ptr : Enemies)
+	{
+		ACharacter* C = Cast<ACharacter>(Ptr.Get());
+		if (!C || C->IsActorBeingDestroyed() || (BossClass && C->IsA(BossClass))) continue;
+		const FVector To = Flat(Center - C->GetActorLocation());
+		const float D = To.Size();
+		if (D < Radius && D > 30.f)
+		{
+			C->LaunchCharacter(To / D * Strength, true, false);
+		}
+	}
+}
+
+bool UArenaWeaponComponent::HasLineOfSight(const FVector& From, const FVector& To) const
+{
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(ArenaWeaponLOS), false, GetOwner());
+	return !GetWorld()->LineTraceSingleByObjectType(Hit, From, FVector(To.X, To.Y, From.Z),
+		FCollisionObjectQueryParams(ECC_WorldStatic), Params);
+}
+
+void UArenaWeaponComponent::LineHits(const FVector& Start, const FVector& Dir, float Range, float Width, bool bThroughWalls,
+	TArray<APawn*>& OutHits, FVector& OutEnd) const
+{
+	float MaxDist = Range;
+	if (!bThroughWalls)
+	{
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(ArenaWeaponLine), false, GetOwner());
+		if (GetWorld()->LineTraceSingleByObjectType(Hit, Start, Start + Dir * Range, FCollisionObjectQueryParams(ECC_WorldStatic), Params))
+		{
+			MaxDist = Hit.Distance;
+		}
+	}
+	OutEnd = Start + Dir * MaxDist;
+
+	TArray<TPair<float, APawn*>> Found;
+	const FVector D2 = Flat(Dir).GetSafeNormal();
+	for (const TWeakObjectPtr<APawn>& Ptr : Enemies)
+	{
+		APawn* Enemy = Ptr.Get();
+		if (!Enemy || Enemy->IsActorBeingDestroyed()) continue;
+		const FVector Rel = Flat(Enemy->GetActorLocation() - Start);
+		const float Along = FVector::DotProduct(Rel, D2);
+		const float R = EnemyRadius(Enemy);
+		if (Along < -R || Along > MaxDist + R) continue;
+		const float Perp = (Rel - D2 * Along).Size();
+		if (Perp <= R + Width)
+		{
+			Found.Emplace(Along, Enemy);
+		}
+	}
+	Found.Sort([](const TPair<float, APawn*>& A, const TPair<float, APawn*>& B) { return A.Key < B.Key; });
+	for (const TPair<float, APawn*>& F : Found)
+	{
+		OutHits.Add(F.Value);
+	}
+}
+
+// ============================================================================ damage
+void UArenaWeaponComponent::DealHit(AActor* Target, float Damage, bool bCrit, EArenaWeapon Weapon, AActor* Causer, const FVector& From,
+	float Knockback, float BurnDps, float BurnTime)
+{
+	if (!IsValid(Target) || Target->IsActorBeingDestroyed() || Damage <= 0.f) return;
+	APawn* OwnerPawn = Cast<APawn>(GetOwner());
+	const FArenaWeaponStats St = StatsOf(Weapon);
+	const bool bGiga = ProgressOf(Weapon).bGiga;
+	const FVector Where = Target->GetActorLocation();
+	// Mastery XP = damage that actually landed (no overkill), so explosives don't level instantly.
+	const float HPBefore = GetFloatProp(Target, TEXT("Health"), Damage);
+
+	UGameplayStatics::ApplyDamage(Target, Damage, OwnerPawn ? OwnerPawn->GetController() : nullptr,
+		Causer ? Causer : GetOwner(), UDamageType::StaticClass());
+	AddXP(Weapon, FMath::Clamp(HPBefore, 0.f, Damage));
+	if (St.Lifesteal > 0.f)
+	{
+		const float Amount = FMath::Min(St.Lifesteal, LifestealBudget);
+		LifestealBudget -= Amount;
+		Heal(Amount);
+	}
+	if (bCrit)
+	{
+		AArenaFX::SpawnBlast(GetWorld(), Where, 45.f, Gold, 0.12f);
+	}
+
+	const bool bKilled = !IsValid(Target) || Target->IsActorBeingDestroyed();
+	if (bKilled)
+	{
+		OnKill(Target, Where, Damage, Weapon);
+	}
+	else
+	{
+		ACharacter* C = Cast<ACharacter>(Target);
+		const bool bBoss = BossClass && Target->IsA(BossClass);
+		if (C && !bBoss && Knockback > 1.05f)
+		{
+			const FVector Dir = Flat(Where - From).GetSafeNormal();
+			C->LaunchCharacter(Dir * 260.f * (Knockback - 1.f), true, false);
+		}
+		if (BurnDps > 0.f)
+		{
+			ApplyBurn(Target, BurnDps, BurnTime, Weapon);
+		}
+		if (St.BleedFraction > 0.f)
+		{
+			ApplyBurn(Target, Damage * St.BleedFraction / 2.f, 2.f, Weapon);
+		}
+		if (St.FrostTime > 0.f)
+		{
+			ApplyFrost(Target, St.FrostTime);
+		}
+	}
+
+	// Revolver giga: crits arc to 2 more enemies.
+	if (bCrit && bGiga && Weapon == EArenaWeapon::Revolver && BlastDepth == 0)
+	{
+		BlastDepth = 3; // stop the arcs from arcing again
+		ChainCrit(Target, Damage, Weapon, 2, Where);
+		BlastDepth = 0;
+	}
+}
+
+void UArenaWeaponComponent::ChainCrit(AActor* From, float Damage, EArenaWeapon Weapon, int32 Jumps, const FVector& StartLoc)
+{
+	TSet<TWeakObjectPtr<AActor>> Hit;
+	Hit.Add(From);
+	FVector Cur = StartLoc;
+	for (int32 J = 0; J < Jumps; ++J)
+	{
+		APawn* Next = FindNearestEnemy(Cur, 650.f, &Hit);
+		if (!Next) break;
+		const FVector NextLoc = Next->GetActorLocation();
+		AArenaFX::SpawnBeam(GetWorld(), Cur, NextLoc, 7.f, Gold, 0.22f);
+		Hit.Add(Next);
+		DealHit(Next, Damage, false, Weapon, GetOwner(), Cur, 1.f, 0.f, 0.f);
+		Cur = NextLoc;
+	}
+}
+
+void UArenaWeaponComponent::Explode(const FVector& Center, float Radius, float Damage, EArenaWeapon Weapon, float Knockback,
+	const FLinearColor& Color, float BurnDps, float BurnTime)
+{
+	UWorld* World = GetWorld();
+	if (!World || Radius <= 0.f) return;
+	// The blast actor is the damage causer, so BP_Enemy's own knockback pushes away from the blast.
+	AArenaFX* Blast = AArenaFX::SpawnBlast(World, Center, Radius, Color, 0.28f);
+	SpawnImpact(Center, FVector::UpVector, 2.f);
+	for (const TWeakObjectPtr<APawn>& Ptr : TArray<TWeakObjectPtr<APawn>>(Enemies))
+	{
+		APawn* Enemy = Ptr.Get();
+		if (!Enemy || Enemy->IsActorBeingDestroyed()) continue;
+		const float D = FVector::Dist2D(Center, Enemy->GetActorLocation()) - EnemyRadius(Enemy);
+		if (D > Radius) continue;
+		const float Falloff = FMath::Lerp(1.f, 0.5f, FMath::Clamp(D / Radius, 0.f, 1.f));
+		DealHit(Enemy, Damage * Falloff, false, Weapon, Blast ? (AActor*)Blast : GetOwner(), Center, Knockback, BurnDps, BurnTime);
+	}
+	CallOwnerFunction(TEXT("AddShake"), FMath::Clamp(Radius / 30.f, 3.f, 14.f), true);
+}
+
+void UArenaWeaponComponent::SpawnCluster(EArenaWeapon Weapon, const FVector& Center, int32 Count, float Damage, float Radius, const FLinearColor& Color)
+{
+	UWorld* World = GetWorld();
+	if (!World) return;
+	const float Offset = FMath::FRandRange(0.f, 360.f);
+	for (int32 i = 0; i < Count; ++i)
+	{
+		const FVector Dir = RotateYaw(FVector::ForwardVector, Offset + i * 360.f / Count);
+		FActorSpawnParameters Params;
+		Params.Owner = GetOwner();
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		AArenaProjectile* P = World->SpawnActor<AArenaProjectile>(AArenaProjectile::StaticClass(), Center + FVector(0, 0, 20), Dir.Rotation(), Params);
+		if (!P) continue;
+		P->Weapon = this;
+		P->WeaponType = Weapon;
+		P->Damage = Damage;
+		P->Radius = Radius;
+		P->Knockback = 1.5f;
+		P->Color = Color;
+		P->HitRadius = 12.f;
+		if (Weapon == EArenaWeapon::GrenadeLauncher)
+		{
+			P->Fuse = FMath::FRandRange(0.45f, 0.75f);
+			const FVector Vel = Dir * 450.f + FVector::UpVector * 520.f;
+			P->Launch(Vel, 1.f, 2.f, 0.8f);
+		}
+		else
+		{
+			P->Fuse = FMath::FRandRange(0.3f, 0.45f);
+			P->Launch(Dir * 1100.f, 0.f, 1.f, 0.9f);
+		}
+	}
+}
+
+void UArenaWeaponComponent::SpawnImpact(const FVector& Where, const FVector& Normal, float Scale)
+{
+	if (UNiagaraSystem* Sys = Cast<UNiagaraSystem>(ImpactFX))
+	{
+		UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Sys, Where, Normal.Rotation(), FVector(Scale));
+	}
+}
+
+void UArenaWeaponComponent::OnKill(AActor* Target, const FVector& Where, float HitDamage, EArenaWeapon Weapon)
+{
+	const FArenaWeaponStats St = StatsOf(Weapon);
+	if (St.KillBlastFraction > 0.f && BlastDepth < 2)
+	{
+		const bool bSniper = Weapon == EArenaWeapon::Sniper && ProgressOf(Weapon).bGiga;
+		PendingBlasts.Add({ Where, bSniper ? 250.f : 200.f, HitDamage * St.KillBlastFraction, Weapon, St.Color, false, BlastDepth + 1 });
+	}
+	if (const FBurnState* Burn = Burns.Find(Target))
+	{
+		if (Burn->bInferno && BlastDepth < 2)
+		{
+			PendingBlasts.Add({ Where, 260.f, 25.f * GlobalMods().DamageMult, EArenaWeapon::Flamethrower, FLinearColor(1.f, 0.4f, 0.05f), true, BlastDepth + 1 });
+		}
+		Burns.Remove(Target);
+	}
+	Frosts.Remove(Target);
+}
+
+void UArenaWeaponComponent::AddXP(EArenaWeapon Weapon, float Amount)
+{
+	FArenaWeaponProgress& P = ProgressOf(Weapon);
+	P.XP += Amount;
+	while (P.Level < ArenaWeaponData::MaxLevel && P.XP >= ArenaWeaponData::XPForLevel(P.Level + 1))
+	{
+		++P.Level;
+		const FArenaWeaponDef& D = ArenaWeaponData::Get(Weapon);
+		Toast(FString::Printf(TEXT("%s MASTERY %d: %s"), *D.Name, P.Level, *D.Mastery[P.Level - 1].Text), Gold);
+		if (P.Level == 3 && !P.bGiga)
+		{
+			Toast(FString::Printf(TEXT("GIGA %s UNLOCKS AT THE NEXT ARMORY"), *D.GigaName), GigaPink);
+		}
+	}
+}
+
+// ============================================================================ status effects
+void UArenaWeaponComponent::ApplyBurn(AActor* Target, float Dps, float Duration, EArenaWeapon Weapon)
+{
+	FBurnState& B = Burns.FindOrAdd(Target);
+	B.Dps = FMath::Max(B.Dps, Dps);
+	B.Until = FMath::Max(B.Until, Now() + Duration);
+	B.Weapon = Weapon;
+	B.bInferno = B.bInferno || (Weapon == EArenaWeapon::Flamethrower && ProgressOf(Weapon).bGiga);
+	B.LastLocation = Target->GetActorLocation();
+}
+
+void UArenaWeaponComponent::ApplyFrost(AActor* Target, float Duration)
+{
+	if (BossClass && Target->IsA(BossClass)) return; // the boss uses time dilation for its tempo
+	Frosts.FindOrAdd(Target) = Now() + Duration;
+	Target->CustomTimeDilation = 0.65f;
+}
+
+void UArenaWeaponComponent::TickStatus(float Dt)
+{
+	const float T = Now();
+	for (auto It = Frosts.CreateIterator(); It; ++It)
+	{
+		AActor* A = It.Key().Get();
+		if (!A || A->IsActorBeingDestroyed())
+		{
+			It.RemoveCurrent();
+		}
+		else if (T >= It.Value())
+		{
+			A->CustomTimeDilation = 1.f;
+			It.RemoveCurrent();
+		}
+	}
+
+	StatusTimer -= Dt;
+	if (StatusTimer > 0.f) return;
+	const float Step = 0.25f;
+	StatusTimer = Step;
+
+	APawn* OwnerPawn = Cast<APawn>(GetOwner());
+	TArray<TPair<TWeakObjectPtr<AActor>, FBurnState>> Snapshot;
+	for (const auto& Pair : Burns) Snapshot.Emplace(Pair.Key, Pair.Value);
+	for (const auto& Pair : Snapshot)
+	{
+		AActor* A = Pair.Key.Get();
+		const FBurnState& B = Pair.Value;
+		if (!A || A->IsActorBeingDestroyed())
+		{
+			// Died to something else (slide tackle, contact...): inferno still pops.
+			if (B.bInferno)
+			{
+				PendingBlasts.Add({ B.LastLocation, 260.f, 25.f * GlobalMods().DamageMult, EArenaWeapon::Flamethrower, FLinearColor(1.f, 0.4f, 0.05f), true, 1 });
+			}
+			Burns.Remove(Pair.Key);
+			continue;
+		}
+		if (T > B.Until)
+		{
+			Burns.Remove(Pair.Key);
+			continue;
+		}
+		const FVector Loc = A->GetActorLocation();
+		if (FBurnState* Live = Burns.Find(Pair.Key)) Live->LastLocation = Loc;
+		// The enemy is its own damage causer, so ticks don't knock it around.
+		UGameplayStatics::ApplyDamage(A, B.Dps * Step, OwnerPawn ? OwnerPawn->GetController() : nullptr, A, UDamageType::StaticClass());
+		AddXP(B.Weapon, B.Dps * Step);
+		if (!IsValid(A) || A->IsActorBeingDestroyed())
+		{
+			OnKill(A, Loc, B.Dps * Step, B.Weapon);
+			continue;
+		}
+		AArenaFX::SpawnPuff(GetWorld(), Loc + FVector(FMath::FRandRange(-20.f, 20.f), FMath::FRandRange(-20.f, 20.f), 40.f),
+			FVector(0, 0, 160.f), 30.f, FLinearColor(1.f, 0.4f, 0.05f), 0.35f);
+	}
+}
+
+// ============================================================================ feedback
+void UArenaWeaponComponent::CallOwnerFunction(FName Function, float Arg, bool bHasArg) const
+{
+	CallBPFunction(GetOwner(), Function, Arg, bHasArg);
+}
+
+void UArenaWeaponComponent::FireFeedback(const FArenaWeaponStats& St, bool bAnim)
+{
+	CallOwnerFunction(TEXT("MuzzleFlash"));
+	CallOwnerFunction(TEXT("AddShake"), St.Shake, true);
+	if (bAnim)
+	{
+		CallOwnerFunction(TEXT("FireFeel"));
+	}
+}
+
+void UArenaWeaponComponent::Heal(float Amount)
+{
+	AActor* O = GetOwner();
+	if (Amount <= 0.f || IsPlayerDead()) return;
+	const float MaxHP = GetFloatProp(O, TEXT("MaxHealth"), 100.f);
+	const float HP = FMath::Min(MaxHP, GetFloatProp(O, TEXT("Health"), MaxHP) + Amount);
+	SetFloatProp(O, TEXT("Health"), HP);
+	CallBPFunction(GetObjectProp(O, TEXT("HUD")), TEXT("SetHealthPercent"), HP / FMath::Max(1.f, MaxHP), true);
+}
+
+void UArenaWeaponComponent::SetMoveFactor(float Factor)
+{
+	if (FMath::IsNearlyEqual(Factor, MoveFactor)) return;
+	ACharacter* Char = Cast<ACharacter>(GetOwner());
+	if (Char && Char->GetCharacterMovement())
+	{
+		// Rescale instead of overwrite, so terrain and upgrade speed changes survive.
+		Char->GetCharacterMovement()->MaxWalkSpeed *= Factor / MoveFactor;
+	}
+	MoveFactor = Factor;
+}
+
+void UArenaWeaponComponent::Toast(const FString& Text, const FLinearColor& Color)
+{
+	if (Hud)
+	{
+		Hud->ShowToast(Text, Color);
+	}
+	UE_LOG(LogArenaWeapons, Log, TEXT("%s"), *Text);
+}
+
+// ============================================================================ HUD
+UArenaWeaponComponent::FHudState UArenaWeaponComponent::BuildHudState() const
+{
+	FHudState H;
+	const FArenaSlot& S = Active();
+	if (!S.bValid) return H;
+	const FArenaWeaponDef& D = ArenaWeaponData::Get(S.Type);
+	const FArenaWeaponProgress& P = ProgressOf(S.Type);
+	const FArenaWeaponStats St = StatsOf(S.Type);
+	const float T = Now();
+
+	H.Name = D.Name;
+	H.Color = St.Color;
+	if (ArenaWeaponData::Variants().IsValidIndex(P.Variant) && P.Variant != 0)
+	{
+		H.Variant = ArenaWeaponData::Variants()[P.Variant].Name;
+		H.VariantColor = ArenaWeaponData::Variants()[P.Variant].Color;
+	}
+	H.Level = P.Level;
+	H.bGiga = P.bGiga;
+	if (P.Level >= ArenaWeaponData::MaxLevel)
+	{
+		H.LevelProgress = 1.f;
+	}
+	else
+	{
+		const float A = ArenaWeaponData::XPForLevel(P.Level);
+		const float B = ArenaWeaponData::XPForLevel(P.Level + 1);
+		H.LevelProgress = FMath::Clamp((P.XP - A) / FMath::Max(1.f, B - A), 0.f, 1.f);
+	}
+
+	const bool bBottomless = P.bGiga && (S.Type == EArenaWeapon::Pistol || S.Type == EArenaWeapon::Minigun);
+	H.BarColor = St.Color;
+	switch (St.Reload)
+	{
+	case EArenaReloadStyle::Magazine:
+	case EArenaReloadStyle::Manual:
+	case EArenaReloadStyle::PerRound:
+		H.AmmoText = bBottomless ? TEXT("INFINITE") : FString::Printf(TEXT("%d / %d"), S.Ammo, St.Mag);
+		if (S.bReloading)
+		{
+			const float Frac = FMath::Clamp((T - S.ReloadStart) / FMath::Max(0.01f, S.ReloadEnd - S.ReloadStart), 0.f, 1.f);
+			if (St.Reload == EArenaReloadStyle::PerRound)
+			{
+				H.Bar = (S.Ammo + Frac) / FMath::Max(1, St.Mag);
+				H.BarLabel = TEXT("LOADING");
+			}
+			else
+			{
+				H.Bar = Frac;
+				H.BarLabel = TEXT("RELOADING");
+				if (S.Type == EArenaWeapon::AssaultRifle && !S.bActiveReloadTried)
+				{
+					H.BarLabel = TEXT("RELOADING - PRESS R IN THE GOLD ZONE");
+					if (Frac >= 0.42f && Frac <= 0.62f) H.BarColor = Gold;
+				}
+			}
+		}
+		else
+		{
+			H.Bar = bBottomless ? 1.f : (float)S.Ammo / FMath::Max(1, St.Mag);
+			if (S.bBonusMag) { H.BarLabel = TEXT("PERFECT MAG +25%"); H.BarColor = Gold; }
+		}
+		if (St.Reload == EArenaReloadStyle::Manual && S.Ammo <= 0 && !S.bReloading)
+		{
+			H.Prompt = TEXT("PRESS R TO RELOAD");
+		}
+		break;
+	case EArenaReloadStyle::Heat:
+		if (S.Type == EArenaWeapon::Flamethrower)
+		{
+			H.AmmoText = FString::Printf(TEXT("FUEL %d%%"), FMath::RoundToInt(100.f - S.Heat));
+			H.Bar = 1.f - S.Heat / 100.f;
+			H.BarLabel = S.bOverheated ? TEXT("REFUELING") : TEXT("");
+		}
+		else
+		{
+			H.AmmoText = FString::Printf(TEXT("HEAT %d%%"), FMath::RoundToInt(S.Heat));
+			H.Bar = S.Heat / 100.f;
+			H.BarLabel = S.bReloading ? TEXT("VENTING") : (S.bOverheated ? TEXT("OVERHEATED") : TEXT("R TO VENT"));
+		}
+		if (S.bOverheated || S.bReloading) H.BarColor = FLinearColor(1.f, 0.2f, 0.1f);
+		break;
+	case EArenaReloadStyle::Recharge:
+		H.AmmoText = FString::Printf(TEXT("CELLS %d / %d"), S.Ammo, St.Mag);
+		if (bCharging)
+		{
+			H.Bar = FMath::Clamp((T - ChargeStart) / FMath::Max(0.05f, St.ChargeTime), 0.f, 1.f);
+			H.BarLabel = H.Bar >= 1.f ? TEXT("FULL CHARGE - PIERCES WALLS") : TEXT("CHARGING");
+			if (H.Bar >= 1.f) H.BarColor = FLinearColor::White;
+		}
+		else
+		{
+			H.Bar = S.Ammo >= St.Mag ? 1.f : S.RechargeAccum / FMath::Max(0.05f, St.ReloadTime);
+			H.BarLabel = S.Ammo >= St.Mag ? TEXT("") : TEXT("RECHARGING");
+		}
+		break;
+	case EArenaReloadStyle::None:
+		H.AmmoText = S.Combo > 0 && T - S.LastComboTime < 0.9f ? FString::Printf(TEXT("COMBO %d"), S.Combo) : TEXT("FISTS");
+		if (bCharging)
+		{
+			const float Held = T - ChargeStart;
+			H.Bar = FMath::Clamp(Held / FMath::Max(0.05f, St.ChargeTime), 0.f, 1.f);
+			H.BarLabel = H.Bar >= 1.f ? TEXT("RELEASE: GROUND SLAM") : (Held >= FMath::Max(0.22f, St.ChargeTime * 0.35f) ? TEXT("RELEASE: LUNGE") : TEXT(""));
+			if (H.Bar >= 1.f) H.BarColor = GigaPink;
+		}
+		break;
+	}
+	if (S.Type == EArenaWeapon::Minigun && !S.bReloading)
+	{
+		H.Bar = S.Spin;
+		H.BarLabel = S.Spin >= 0.99f ? TEXT("MAX SPIN") : TEXT("SPIN");
+	}
+
+	const FArenaSlot& O = Slots[1 - ActiveSlot];
+	if (O.bValid)
+	{
+		H.OtherSlot = FString::Printf(TEXT("[Q] %s  LV %d"), *ArenaWeaponData::Get(O.Type).Name, ProgressOf(O.Type).Level);
+	}
+	else
+	{
+		H.OtherSlot = TEXT("[Q] EMPTY - beat a boss for a 2nd weapon");
+	}
+	return H;
+}
+
+// ============================================================================ armory
+void UArenaWeaponComponent::TickArmoryWatch(float Dt)
+{
+	UWorld* World = GetWorld();
+	if (!bArmoryAfterBoss || !DirectorClass || !BossClass || Armory) return;
+	if (!UGameplayStatics::GetActorOfClass(World, DirectorClass)) return; // Endless only
+
+	bool bBossAlive = false;
+	for (TActorIterator<APawn> It(World, BossClass); It; ++It)
+	{
+		if (!It->IsActorBeingDestroyed()) { bBossAlive = true; break; }
+	}
+	UObject* Cards = GetObjectProp(GetOwner(), TEXT("Cards"));
+	if (bBossAlive)
+	{
+		bBossSeen = true;
+		bBossDown = false;
+		CardsAtBossDeath = Cards;
+		return;
+	}
+	if (!bBossSeen) return;
+	if (!bBossDown)
+	{
+		bBossDown = true;
+		BossDownTime = 0.f;
+		QuietTime = 0.f;
+		CardsAtBossDeath = Cards;
+	}
+	BossDownTime += Dt;
+
+	// Wait for the boss reward cards: a new card widget appears, gets picked and closes.
+	UUserWidget* CardWidget = Cast<UUserWidget>(Cards);
+	const bool bNewCards = Cards && Cards != CardsAtBossDeath.Get();
+	const bool bCardsOpen = CardWidget && CardWidget->IsInViewport();
+	if (bCardsOpen)
+	{
+		QuietTime = 0.f;
+		return;
+	}
+	if (bNewCards || BossDownTime > 10.f)
+	{
+		QuietTime += Dt;
+		if (QuietTime > 0.5f)
+		{
+			bBossSeen = false;
+			bBossDown = false;
+			OpenArmory();
+		}
+	}
+}
+
+int32 UArenaWeaponComponent::RollVariant(EArenaWeapon Type) const
+{
+	const int32 Num = ArenaWeaponData::Variants().Num();
+	for (int32 Try = 0; Try < 20; ++Try)
+	{
+		const int32 V = FMath::RandRange(1, Num - 1);
+		if (ArenaWeaponData::IsVariantValid(Type, V)) return V;
+	}
+	return 0;
+}
+
+FArenaArmoryOffer UArenaWeaponComponent::MakeWeaponOffer(EArenaWeapon Type) const
+{
+	const FArenaWeaponDef& D = ArenaWeaponData::Get(Type);
+	FArenaArmoryOffer O;
+	O.Kind = FArenaArmoryOffer::EKind::NewWeapon;
+	O.Type = Type;
+	O.Variant = RollVariant(Type);
+	const FArenaVariantDef& V = ArenaWeaponData::Variants()[O.Variant];
+	O.Title = D.Name;
+	O.Subtitle = FString::Printf(TEXT("%s: %s"), *V.Name, *V.Desc);
+	O.Body = FString::Printf(TEXT("%s\n\n+ %s\n- %s\n\nReload: %s"), *D.Desc, *D.Strength, *D.Weakness, *D.ReloadDesc);
+	const FArenaWeaponProgress& P = ProgressOf(Type);
+	if (P.bEverOwned)
+	{
+		O.Status = FString::Printf(TEXT("RECLAIM - keeps mastery LV %d%s"), P.Level, P.bGiga ? TEXT(" + GIGA") : TEXT(""));
+	}
+	else
+	{
+		O.Status = TEXT("NEW WEAPON");
+	}
+	O.Color = D.Base.Color;
+	O.AccentColor = V.Color;
+	return O;
+}
+
+void UArenaWeaponComponent::BuildOffers()
+{
+	Offers.Reset();
+	TSet<EArenaWeapon> Held;
+	for (const FArenaSlot& S : Slots)
+	{
+		if (S.bValid) Held.Add(S.Type);
+	}
+
+	// One weapon per family where possible, so the three choices play differently.
+	TMap<EArenaWeaponFamily, TArray<EArenaWeapon>> ByFamily;
+	for (int32 i = 0; i < (int32)EArenaWeapon::Count; ++i)
+	{
+		const EArenaWeapon W = (EArenaWeapon)i;
+		if (!Held.Contains(W))
+		{
+			ByFamily.FindOrAdd(ArenaWeaponData::Get(W).Family).Add(W);
+		}
+	}
+	TArray<EArenaWeaponFamily> Families;
+	ByFamily.GetKeys(Families);
+	for (int32 i = Families.Num() - 1; i > 0; --i)
+	{
+		Families.Swap(i, FMath::RandRange(0, i));
+	}
+	TArray<EArenaWeapon> Picked;
+	for (EArenaWeaponFamily F : Families)
+	{
+		if (Picked.Num() >= 3) break;
+		const TArray<EArenaWeapon>& List = ByFamily[F];
+		Picked.Add(List[FMath::RandRange(0, List.Num() - 1)]);
+	}
+	for (const EArenaWeapon W : Picked)
+	{
+		Offers.Add(MakeWeaponOffer(W));
+	}
+
+	// 4th card: giga for a held weapon at mastery 3+, otherwise empower a held weapon.
+	TArray<EArenaWeapon> GigaReady;
+	TArray<EArenaWeapon> CanEmpower;
+	for (const EArenaWeapon W : Held)
+	{
+		const FArenaWeaponProgress& P = ProgressOf(W);
+		if (P.Level >= 3 && !P.bGiga) GigaReady.Add(W);
+		if (P.Level < ArenaWeaponData::MaxLevel) CanEmpower.Add(W);
+	}
+	if (GigaReady.Num() > 0)
+	{
+		const EArenaWeapon W = GigaReady[FMath::RandRange(0, GigaReady.Num() - 1)];
+		const FArenaWeaponDef& D = ArenaWeaponData::Get(W);
+		FArenaArmoryOffer O;
+		O.Kind = FArenaArmoryOffer::EKind::Giga;
+		O.Type = W;
+		O.Title = FString::Printf(TEXT("GIGA: %s"), *D.GigaName);
+		O.Subtitle = FString::Printf(TEXT("Transforms your %s"), *D.Name);
+		O.Body = D.GigaDesc;
+		O.Status = TEXT("GIGA MODIFIER");
+		O.Color = GigaPink;
+		O.AccentColor = Gold;
+		Offers.Add(O);
+	}
+	else if (CanEmpower.Num() > 0)
+	{
+		const EArenaWeapon W = CanEmpower[FMath::RandRange(0, CanEmpower.Num() - 1)];
+		const FArenaWeaponDef& D = ArenaWeaponData::Get(W);
+		const FArenaWeaponProgress& P = ProgressOf(W);
+		FArenaArmoryOffer O;
+		O.Kind = FArenaArmoryOffer::EKind::Empower;
+		O.Type = W;
+		O.Title = FString::Printf(TEXT("EMPOWER %s"), *D.Name);
+		O.Subtitle = FString::Printf(TEXT("Mastery LV %d -> %d"), P.Level, P.Level + 1);
+		O.Body = FString::Printf(TEXT("Keep your loadout and unlock:\n\n%s"), *D.Mastery[P.Level].Text);
+		O.Status = TEXT("UPGRADE");
+		O.Color = Gold;
+		O.AccentColor = D.Base.Color;
+		Offers.Add(O);
+	}
+}
+
+void UArenaWeaponComponent::OpenArmory()
+{
+	if (Armory || IsPlayerDead()) return;
+	APawn* Pawn = Cast<APawn>(GetOwner());
+	APlayerController* PC = Pawn ? Cast<APlayerController>(Pawn->GetController()) : nullptr;
+	if (!PC) return;
+	BuildOffers();
+	if (Offers.Num() == 0) return;
+
+	CallOwnerFunction(TEXT("StopFire"));
+	SetTriggerHeld(false);
+	Armory = CreateWidget<UArenaArmoryWidget>(PC, UArenaArmoryWidget::StaticClass());
+	if (!Armory) return;
+	Armory->Setup(this);
+	Armory->AddToViewport(50);
+	FInputModeGameAndUI Mode;
+	Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+	Mode.SetHideCursorDuringCapture(false);
+	PC->SetInputMode(Mode);
+	PC->SetShowMouseCursor(true);
+	UGameplayStatics::SetGamePaused(this, true);
+}
+
+bool UArenaWeaponComponent::NeedsReplaceChoice(int32 OfferIndex) const
+{
+	return Offers.IsValidIndex(OfferIndex) && Offers[OfferIndex].Kind == FArenaArmoryOffer::EKind::NewWeapon
+		&& Slots[0].bValid && Slots[1].bValid;
+}
+
+FString UArenaWeaponComponent::SlotLabel(int32 Slot) const
+{
+	const FArenaSlot& S = Slots[FMath::Clamp(Slot, 0, 1)];
+	if (!S.bValid) return TEXT("EMPTY");
+	const FArenaWeaponProgress& P = ProgressOf(S.Type);
+	return FString::Printf(TEXT("DROP %s\nmastery LV %d%s\n(upgrades are kept)"), *ArenaWeaponData::Get(S.Type).Name, P.Level,
+		P.bGiga ? TEXT(" + GIGA") : TEXT(""));
+}
+
+void UArenaWeaponComponent::ChooseOffer(int32 OfferIndex, int32 ReplaceSlot)
+{
+	if (!Offers.IsValidIndex(OfferIndex)) { CloseArmory(); return; }
+	const FArenaArmoryOffer O = Offers[OfferIndex];
+	const FArenaWeaponDef& D = ArenaWeaponData::Get(O.Type);
+	FArenaWeaponProgress& P = ProgressOf(O.Type);
+	switch (O.Kind)
+	{
+	case FArenaArmoryOffer::EKind::NewWeapon:
+	{
+		int32 Slot = !Slots[0].bValid ? 0 : (!Slots[1].bValid ? 1 : FMath::Clamp(ReplaceSlot, 0, 1));
+		EquipSlot(Slot, O.Type, O.Variant);
+		ActiveSlot = Slot;
+		Toast(FString::Printf(TEXT("%s %s ACQUIRED"), *ArenaWeaponData::Variants()[O.Variant].Name, *D.Name), D.Base.Color);
+		break;
+	}
+	case FArenaArmoryOffer::EKind::Empower:
+		if (P.Level < ArenaWeaponData::MaxLevel)
+		{
+			P.Level += 1;
+			P.XP = FMath::Max(P.XP, ArenaWeaponData::XPForLevel(P.Level));
+			Toast(FString::Printf(TEXT("%s MASTERY %d: %s"), *D.Name, P.Level, *D.Mastery[P.Level - 1].Text), Gold);
+		}
+		break;
+	case FArenaArmoryOffer::EKind::Giga:
+		P.bGiga = true;
+		for (FArenaSlot& S : Slots)
+		{
+			if (S.bValid && S.Type == O.Type) ResetSlotState(S, true);
+		}
+		Toast(FString::Printf(TEXT("GIGA %s"), *D.GigaName), GigaPink);
+		break;
+	}
+	CloseArmory();
+}
+
+void UArenaWeaponComponent::CloseArmory()
+{
+	if (Armory)
+	{
+		Armory->RemoveFromParent();
+		Armory = nullptr;
+	}
+	APawn* Pawn = Cast<APawn>(GetOwner());
+	if (APlayerController* PC = Pawn ? Cast<APlayerController>(Pawn->GetController()) : nullptr)
+	{
+		// Game + UI, no lock, cursor visible: same fix as the upgrade cards (see vault note).
+		FInputModeGameAndUI Mode;
+		Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+		Mode.SetHideCursorDuringCapture(false);
+		PC->SetInputMode(Mode);
+		PC->SetShowMouseCursor(true);
+	}
+	UGameplayStatics::SetGamePaused(this, false);
+}
+
+// ============================================================================ debug
+void UArenaWeaponComponent::DebugSetLevel(int32 Level)
+{
+	FArenaWeaponProgress& P = ProgressOf(Active().Type);
+	P.Level = FMath::Clamp(Level, 0, ArenaWeaponData::MaxLevel);
+	P.XP = ArenaWeaponData::XPForLevel(P.Level);
+}
+
+void UArenaWeaponComponent::DebugToggleGiga()
+{
+	FArenaWeaponProgress& P = ProgressOf(Active().Type);
+	P.bGiga = !P.bGiga;
+	ResetSlotState(Active(), true);
+}
+
+void UArenaWeaponComponent::DebugSetVariant(int32 Variant)
+{
+	ProgressOf(Active().Type).Variant = FMath::Clamp(Variant, 0, ArenaWeaponData::Variants().Num() - 1);
+	ResetSlotState(Active(), true);
+}
+
+FString UArenaWeaponComponent::DebugDescribe() const
+{
+	FString Out;
+	for (int32 i = 0; i < 2; ++i)
+	{
+		const FArenaSlot& S = Slots[i];
+		if (!S.bValid) { Out += FString::Printf(TEXT("[%d] empty\n"), i); continue; }
+		const FArenaWeaponProgress& P = ProgressOf(S.Type);
+		const FArenaWeaponStats St = StatsOf(S.Type);
+		Out += FString::Printf(TEXT("[%d]%s %s var=%s lv=%d xp=%.0f giga=%d ammo=%d heat=%.0f dmg=%.1f int=%.3f mag=%d\n"),
+			i, i == ActiveSlot ? TEXT("*") : TEXT(" "), *ArenaWeaponData::Get(S.Type).Name,
+			*ArenaWeaponData::Variants()[P.Variant].Name, P.Level, P.XP, P.bGiga ? 1 : 0, S.Ammo, S.Heat, St.Damage, St.Interval, St.Mag);
+	}
+	Out += FString::Printf(TEXT("enemies=%d burns=%d"), Enemies.Num(), Burns.Num());
+	return Out;
+}
+
+// ============================================================================ console commands
+namespace
+{
+	UArenaWeaponComponent* FindWeaponsIn(UWorld* World)
+	{
+		if (!World) return nullptr;
+		APlayerController* PC = World->GetFirstPlayerController();
+		APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+		return Pawn ? Pawn->FindComponentByClass<UArenaWeaponComponent>() : nullptr;
+	}
+
+	UArenaWeaponComponent* FindWeapons(UWorld* World)
+	{
+		if (UArenaWeaponComponent* W = FindWeaponsIn(World)) return W;
+		// Typed in the editor's Output Log during Play: the given world is the editor world,
+		// so look through the game / PIE worlds instead.
+		if (GEngine)
+		{
+			for (const FWorldContext& Ctx : GEngine->GetWorldContexts())
+			{
+				if (Ctx.WorldType == EWorldType::PIE || Ctx.WorldType == EWorldType::Game)
+				{
+					if (UArenaWeaponComponent* W = FindWeaponsIn(Ctx.World())) return W;
+				}
+			}
+		}
+		UE_LOG(LogArenaWeapons, Warning, TEXT("No player with a weapon component found."));
+		return nullptr;
+	}
+
+	FAutoConsoleCommandWithWorldAndArgs GiveWeaponCmd(
+		TEXT("Arena.GiveWeapon"),
+		TEXT("Arena.GiveWeapon <name or 0-14> [variant 0-12]: equip a weapon"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			UArenaWeaponComponent* W = FindWeapons(World);
+			if (!W || Args.Num() == 0) return;
+			bool bOk = false;
+			const EArenaWeapon Type = ArenaWeaponData::FromName(Args[0], bOk);
+			if (!bOk) { UE_LOG(LogArenaWeapons, Warning, TEXT("Unknown weapon %s"), *Args[0]); return; }
+			W->GiveWeapon(Type, Args.Num() > 1 ? FCString::Atoi(*Args[1]) : 0);
+			UE_LOG(LogArenaWeapons, Log, TEXT("%s"), *W->DebugDescribe());
+		}));
+
+	FAutoConsoleCommandWithWorldAndArgs ArmoryCmd(
+		TEXT("Arena.Armory"), TEXT("Open the weapon armory"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
+		{
+			if (UArenaWeaponComponent* W = FindWeapons(World)) W->OpenArmory();
+		}));
+
+	FAutoConsoleCommandWithWorldAndArgs LevelCmd(
+		TEXT("Arena.WeaponLevel"), TEXT("Arena.WeaponLevel <0-5>: set mastery of the active weapon"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			if (UArenaWeaponComponent* W = FindWeapons(World)) { W->DebugSetLevel(Args.Num() ? FCString::Atoi(*Args[0]) : 5); UE_LOG(LogArenaWeapons, Log, TEXT("%s"), *W->DebugDescribe()); }
+		}));
+
+	FAutoConsoleCommandWithWorldAndArgs GigaCmd(
+		TEXT("Arena.Giga"), TEXT("Toggle the giga modifier on the active weapon"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
+		{
+			if (UArenaWeaponComponent* W = FindWeapons(World)) { W->DebugToggleGiga(); UE_LOG(LogArenaWeapons, Log, TEXT("%s"), *W->DebugDescribe()); }
+		}));
+
+	FAutoConsoleCommandWithWorldAndArgs VariantCmd(
+		TEXT("Arena.Variant"), TEXT("Arena.Variant <0-12>: set the variant of the active weapon"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			if (UArenaWeaponComponent* W = FindWeapons(World)) { W->DebugSetVariant(Args.Num() ? FCString::Atoi(*Args[0]) : 0); UE_LOG(LogArenaWeapons, Log, TEXT("%s"), *W->DebugDescribe()); }
+		}));
+
+	FAutoConsoleCommandWithWorldAndArgs FireCmd(
+		TEXT("Arena.Fire"), TEXT("Arena.Fire <1|0>: hold or release the trigger (testing)"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			if (UArenaWeaponComponent* W = FindWeapons(World)) W->SetTriggerHeld(Args.Num() == 0 || FCString::Atoi(*Args[0]) != 0);
+		}));
+
+	FAutoConsoleCommandWithWorldAndArgs AimCmd(
+		TEXT("Arena.Aim"), TEXT("Arena.Aim <yaw|off>: aim at a fixed yaw instead of the mouse (testing)"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld*)
+		{
+			GArenaDebugAim = Args.Num() > 0 && Args[0] != TEXT("off");
+			GArenaDebugAimYaw = Args.Num() > 0 ? FCString::Atof(*Args[0]) : 0.f;
+		}));
+
+	FAutoConsoleCommandWithWorldAndArgs WeaponsCmd(
+		TEXT("Arena.Weapons"), TEXT("Print the weapon slots"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
+		{
+			if (UArenaWeaponComponent* W = FindWeapons(World)) UE_LOG(LogArenaWeapons, Log, TEXT("%s"), *W->DebugDescribe());
+		}));
+}
