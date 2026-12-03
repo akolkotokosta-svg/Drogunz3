@@ -13,6 +13,7 @@
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Tickable.h"
 #include "ArenaProfileSave.h"
+#include "Weapons/ArenaWeaponTypes.h"
 #include "ArenaProgressionSubsystem.generated.h"
 
 /** A one-time milestone, for the hub UI. */
@@ -25,6 +26,27 @@ struct FArenaMilestoneInfo
 	UPROPERTY(BlueprintReadOnly) FString Text;
 	UPROPERTY(BlueprintReadOnly) int32 Shards = 0;
 	UPROPERTY(BlueprintReadOnly) bool bClaimed = false;
+};
+
+/** A weapon as the Armory / Loadout screens show it. */
+USTRUCT(BlueprintType)
+struct FArenaWeaponUnlockInfo
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly) EArenaWeapon Weapon = EArenaWeapon::Pistol;
+	UPROPERTY(BlueprintReadOnly) FString Name;
+	UPROPERTY(BlueprintReadOnly) FString Description;
+	UPROPERTY(BlueprintReadOnly) FString Strength;
+	UPROPERTY(BlueprintReadOnly) FString Weakness;
+	UPROPERTY(BlueprintReadOnly) FString Reload;
+	UPROPERTY(BlueprintReadOnly) FString GigaName;
+	UPROPERTY(BlueprintReadOnly) bool bUnlocked = false;
+	UPROPERTY(BlueprintReadOnly) bool bSelected = false;
+	/** Shard price, or 0 when it unlocks through a milestone (or is free). */
+	UPROPERTY(BlueprintReadOnly) int32 Cost = 0;
+	/** "Free", "120 shards" or the milestone text. */
+	UPROPERTY(BlueprintReadOnly) FString Requirement;
 };
 
 UCLASS()
@@ -64,8 +86,27 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Drogunz|Progression")
 	bool IsRunActive() const { return bRunActive; }
 
+	// ---- Weapon unlocks & starting weapon (stage 3) ----
+	UFUNCTION(BlueprintPure, Category = "Drogunz|Weapons")
+	TArray<FArenaWeaponUnlockInfo> GetWeaponUnlocks() const;
+
+	UFUNCTION(BlueprintPure, Category = "Drogunz|Weapons")
+	bool IsWeaponUnlocked(EArenaWeapon Weapon) const;
+
+	/** Spends Shards on a shop weapon. False if locked by a milestone, already owned or too expensive. */
+	UFUNCTION(BlueprintCallable, Category = "Drogunz|Weapons")
+	bool TryUnlockWeapon(EArenaWeapon Weapon);
+
+	/** Picks the starting weapon for the next Endless run (must be unlocked). */
+	UFUNCTION(BlueprintCallable, Category = "Drogunz|Weapons")
+	bool SelectStartingWeapon(EArenaWeapon Weapon);
+
+	UFUNCTION(BlueprintPure, Category = "Drogunz|Weapons")
+	EArenaWeapon GetSelectedWeapon() const;
+
 	// Debug
 	FString DebugDescribe() const;
+	FString DebugDescribeWeapons() const;
 
 private:
 	struct FMilestoneDef
@@ -77,6 +118,16 @@ private:
 		int32 Value;
 	};
 	static const TArray<FMilestoneDef>& MilestoneDefs();
+
+	struct FWeaponUnlockDef
+	{
+		EArenaWeapon Weapon;
+		int32 Cost;        // > 0: bought with Shards
+		FName Milestone;   // set: unlocked by this milestone
+	};
+	static const TArray<FWeaponUnlockDef>& WeaponUnlockDefs();
+	void CheckWeaponUnlocks(bool bAnnounce);
+	bool SpendShards(int32 Amount);
 
 	void LoadProfile();
 	void SaveProfile();

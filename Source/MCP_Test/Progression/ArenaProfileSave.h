@@ -70,4 +70,9 @@ public:
 	UPROPERTY(SaveGame) TArray<FName> Milestones;
 	/** Newest first, capped. */
 	UPROPERTY(SaveGame) TArray<FArenaRunRecord> History;
+
+	/** Weapons that can be picked as the starting weapon (EArenaWeapon names). */
+	UPROPERTY(SaveGame) TArray<FName> UnlockedWeapons;
+	/** Starting weapon for the next Endless run. */
+	UPROPERTY(SaveGame) FName SelectedWeapon;
 };

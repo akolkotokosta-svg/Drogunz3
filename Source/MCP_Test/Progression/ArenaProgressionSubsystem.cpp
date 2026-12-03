@@ -146,6 +146,7 @@ void UArenaProgressionSubsystem::LoadProfile()
 	{
 		ImportLegacy();
 	}
+	CheckWeaponUnlocks(false);
 }
 
 void UArenaProgressionSubsystem::SaveProfile()
@@ -358,6 +359,7 @@ void UArenaProgressionSubsystem::CheckMilestones()
 		if (bDone)
 		{
 			Profile->Milestones.Add(M.Id);
+			CheckWeaponUnlocks(true);
 			Run.Milestones.Add(M.Text);
 			AwardShards(M.Shards, FString::Printf(TEXT("MILESTONE: %s"), *M.Text), RecordGold);
 			SaveProfile();
@@ -434,6 +436,7 @@ void UArenaProgressionSubsystem::FinishRun(const FString& Reason)
 		if (M.Kind == FMilestoneDef::EKind::TotalRuns && R.TotalRuns >= M.Value && !Profile->Milestones.Contains(M.Id))
 		{
 			Profile->Milestones.Add(M.Id);
+			CheckWeaponUnlocks(true);
 			Run.Milestones.Add(M.Text);
 			if (CallWithNumber(GetGameInstance(), TEXT("AddShards"), M.Shards))
 			{

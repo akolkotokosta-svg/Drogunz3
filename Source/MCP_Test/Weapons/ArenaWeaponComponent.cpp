@@ -4,6 +4,8 @@
 #include "ArenaFX.h"
 #include "MCP_Test.h"
 #include "UI/ArenaWeaponHUD.h"
+#include "Progression/ArenaProgressionSubsystem.h"
+#include "Engine/GameInstance.h"
 #include "UI/ArenaArmoryWidget.h"
 #include "UI/ArenaEnemyBarsWidget.h"
 #include "Blueprint/WidgetTree.h"
@@ -119,6 +121,15 @@ void UArenaWeaponComponent::BeginPlay()
 	Super::BeginPlay();
 	GArenaDebugAim = false; // a test aim override (Arena.Aim) must never survive into a new Play session
 	LoadClasses();
+	// Endless: start with the weapon picked in the Loadout (progression stage 3). Arena keeps its default.
+	if (DirectorClass && UGameplayStatics::GetActorOfClass(this, DirectorClass))
+	{
+		const UGameInstance* GI = UGameplayStatics::GetGameInstance(this);
+		if (const UArenaProgressionSubsystem* Prog = GI ? GI->GetSubsystem<UArenaProgressionSubsystem>() : nullptr)
+		{
+			StartingWeapon = Prog->GetSelectedWeapon();
+		}
+	}
 	EquipSlot(0, StartingWeapon, 0);
 	ActiveSlot = 0;
 }
