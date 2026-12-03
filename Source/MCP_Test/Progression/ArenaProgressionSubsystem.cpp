@@ -1,0 +1,588 @@
+#include "ArenaProgressionSubsystem.h"
+#include "MCP_Test.h"
+#include "Weapons/ArenaWeaponComponent.h"
+
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/Pawn.h"
+#include "HAL/IConsoleManager.h"
+#include "Kismet/GameplayStatics.h"
+
+namespace
+{
+	const TCHAR* ProfileSlot = TEXT("DrogunzProfile");
+	const TCHAR* LegacySlot = TEXT("ArenaSave");
+	constexpr int32 MaxHistory = 30;
+
+	const FLinearColor ShardBlue(0.45f, 0.8f, 1.f);
+	const FLinearColor RecordGold(1.f, 0.8f, 0.2f);
+
+	// The game's Blueprints (player, enemies, director, game instance, save) are read by name.
+	const FProperty* FindProp(const UObject* Obj, FName Name)
+	{
+		return Obj ? Obj->GetClass()->FindPropertyByName(Name) : nullptr;
+	}
+
+	float GetNum(const UObject* Obj, FName Name, float Default = 0.f)
+	{
+		const FProperty* P = FindProp(Obj, Name);
+		if (const FDoubleProperty* D = CastField<FDoubleProperty>(P)) return (float)D->GetPropertyValue_InContainer(Obj);
+		if (const FFloatProperty* F = CastField<FFloatProperty>(P)) return F->GetPropertyValue_InContainer(Obj);
+		if (const FIntProperty* I = CastField<FIntProperty>(P)) return (float)I->GetPropertyValue_InContainer(Obj);
+		return Default;
+	}
+
+	bool GetBool(const UObject* Obj, FName Name)
+	{
+		const FBoolProperty* B = CastField<FBoolProperty>(FindProp(Obj, Name));
+		return B ? B->GetPropertyValue_InContainer(Obj) : false;
+	}
+
+	UObject* GetObj(const UObject* Obj, FName Name)
+	{
+		const FObjectPropertyBase* P = CastField<FObjectPropertyBase>(FindProp(Obj, Name));
+		return P ? P->GetObjectPropertyValue_InContainer(Obj) : nullptr;
+	}
+
+	/** Calls a Blueprint function whose only parameter is a number (int or float). */
+	bool CallWithNumber(UObject* Obj, FName Function, double Value)
+	{
+		UFunction* Fn = Obj ? Obj->FindFunction(Function) : nullptr;
+		if (!Fn) return false;
+		uint8* Buffer = (uint8*)FMemory_Alloca(FMath::Max<int32>(Fn->ParmsSize, 1));
+		FMemory::Memzero(Buffer, Fn->ParmsSize);
+		for (TFieldIterator<FProperty> It(Fn); It && It->HasAnyPropertyFlags(CPF_Parm); ++It)
+		{
+			if (It->HasAnyPropertyFlags(CPF_ReturnParm | CPF_OutParm)) continue;
+			if (FIntProperty* I = CastField<FIntProperty>(*It)) { I->SetPropertyValue_InContainer(Buffer, (int32)Value); break; }
+			if (FDoubleProperty* D = CastField<FDoubleProperty>(*It)) { D->SetPropertyValue_InContainer(Buffer, Value); break; }
+			if (FFloatProperty* F = CastField<FFloatProperty>(*It)) { F->SetPropertyValue_InContainer(Buffer, (float)Value); break; }
+		}
+		Obj->ProcessEvent(Fn, Buffer);
+		return true;
+	}
+
+	FString FormatTime(float Seconds)
+	{
+		const int32 S = FMath::Max(0, FMath::RoundToInt(Seconds));
+		return FString::Printf(TEXT("%d:%02d"), S / 60, S % 60);
+	}
+}
+
+// ============================================================================ milestones
+const TArray<UArenaProgressionSubsystem::FMilestoneDef>& UArenaProgressionSubsystem::MilestoneDefs()
+{
+	using K = FMilestoneDef::EKind;
+	static const TArray<FMilestoneDef> Defs = {
+		{ TEXT("Floor2"),   TEXT("Reach floor 2"),                  20,  K::Floor, 2 },
+		{ TEXT("Floor3"),   TEXT("Reach floor 3"),                  35,  K::Floor, 3 },
+		{ TEXT("Floor5"),   TEXT("Reach floor 5"),                  60,  K::Floor, 5 },
+		{ TEXT("Floor8"),   TEXT("Reach floor 8"),                  100, K::Floor, 8 },
+		{ TEXT("Floor10"),  TEXT("Reach floor 10"),                 150, K::Floor, 10 },
+		{ TEXT("Floor15"),  TEXT("Reach floor 15"),                 250, K::Floor, 15 },
+		{ TEXT("Boss1"),    TEXT("Slay your first Warden"),         25,  K::TotalBosses, 1 },
+		{ TEXT("Boss5"),    TEXT("Slay 5 Wardens"),                 60,  K::TotalBosses, 5 },
+		{ TEXT("Boss20"),   TEXT("Slay 20 Wardens"),                150, K::TotalBosses, 20 },
+		{ TEXT("RunKills150"), TEXT("150 kills in one run"),        30,  K::RunKills, 150 },
+		{ TEXT("RunKills400"), TEXT("400 kills in one run"),        80,  K::RunKills, 400 },
+		{ TEXT("Kills1000"),  TEXT("1,000 kills in total"),         40,  K::TotalKills, 1000 },
+		{ TEXT("Kills5000"),  TEXT("5,000 kills in total"),         100, K::TotalKills, 5000 },
+		{ TEXT("Kills20000"), TEXT("20,000 kills in total"),        250, K::TotalKills, 20000 },
+		{ TEXT("Survive10"),  TEXT("Survive 10 minutes in one run"), 30, K::RunMinutes, 10 },
+		{ TEXT("Survive25"),  TEXT("Survive 25 minutes in one run"), 80, K::RunMinutes, 25 },
+		{ TEXT("Runs10"),     TEXT("Play 10 Endless runs"),         30,  K::TotalRuns, 10 },
+	};
+	return Defs;
+}
+
+// ============================================================================ lifecycle
+void UArenaProgressionSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+	Super::Initialize(Collection);
+	DirectorClass = LoadClass<AActor>(nullptr, TEXT("/Game/Arena/Blueprints/Endless/BP_EndlessDirector.BP_EndlessDirector_C"));
+	EnemyClass = LoadClass<AActor>(nullptr, TEXT("/Game/Arena/Blueprints/BP_Enemy.BP_Enemy_C"));
+	LoadProfile();
+	CleanupHandle = FWorldDelegates::OnWorldCleanup.AddUObject(this, &UArenaProgressionSubsystem::OnWorldCleanup);
+	bReady = true;
+}
+
+void UArenaProgressionSubsystem::Deinitialize()
+{
+	if (bRunActive)
+	{
+		FinishRun(TEXT("Quit"));
+	}
+	FWorldDelegates::OnWorldCleanup.Remove(CleanupHandle);
+	bReady = false;
+	Super::Deinitialize();
+}
+
+TStatId UArenaProgressionSubsystem::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(UArenaProgressionSubsystem, STATGROUP_Tickables);
+}
+
+UWorld* UArenaProgressionSubsystem::GetTickableGameObjectWorld() const
+{
+	const UGameInstance* GI = GetGameInstance();
+	return GI ? GI->GetWorld() : nullptr;
+}
+
+// ============================================================================ save
+void UArenaProgressionSubsystem::LoadProfile()
+{
+	if (UGameplayStatics::DoesSaveGameExist(ProfileSlot, 0))
+	{
+		Profile = Cast<UArenaProfileSave>(UGameplayStatics::LoadGameFromSlot(ProfileSlot, 0));
+	}
+	if (!Profile)
+	{
+		Profile = Cast<UArenaProfileSave>(UGameplayStatics::CreateSaveGameObject(UArenaProfileSave::StaticClass()));
+	}
+	if (!Profile->bImportedLegacy)
+	{
+		ImportLegacy();
+	}
+}
+
+void UArenaProgressionSubsystem::SaveProfile()
+{
+	if (Profile)
+	{
+		UGameplayStatics::SaveGameToSlot(Profile, ProfileSlot, 0);
+	}
+}
+
+void UArenaProgressionSubsystem::ImportLegacy()
+{
+	// Shards and shop levels stay in BP_ArenaSave (the shop still uses it); only the records move.
+	if (UGameplayStatics::DoesSaveGameExist(LegacySlot, 0))
+	{
+		if (USaveGame* Old = UGameplayStatics::LoadGameFromSlot(LegacySlot, 0))
+		{
+			Profile->Records.LegacyBestWave = (int32)GetNum(Old, TEXT("BestWave"));
+			Profile->Records.LegacyWins = (int32)GetNum(Old, TEXT("Wins"));
+			Profile->Records.LegacyBestTime = GetNum(Old, TEXT("BestTime"));
+			UE_LOG(LogArenaWeapons, Log, TEXT("Progression: imported legacy records (best wave %d, wins %d)."),
+				Profile->Records.LegacyBestWave, Profile->Records.LegacyWins);
+		}
+	}
+	Profile->bImportedLegacy = true;
+	SaveProfile();
+}
+
+int32 UArenaProgressionSubsystem::GetShards() const
+{
+	const UGameInstance* GI = GetGameInstance();
+	if (const UObject* Save = GetObj(GI, TEXT("Save")))
+	{
+		return (int32)GetNum(Save, TEXT("Shards"));
+	}
+	if (UGameplayStatics::DoesSaveGameExist(LegacySlot, 0))
+	{
+		return (int32)GetNum(UGameplayStatics::LoadGameFromSlot(LegacySlot, 0), TEXT("Shards"));
+	}
+	return 0;
+}
+
+int32 UArenaProgressionSubsystem::ReadRunShards() const
+{
+	return (int32)GetNum(GetGameInstance(), TEXT("RunShards"));
+}
+
+// ============================================================================ run tracking
+void UArenaProgressionSubsystem::Tick(float DeltaTime)
+{
+	UWorld* World = GetTickableGameObjectWorld();
+	if (!World || !World->IsGameWorld() || !DirectorClass)
+	{
+		return;
+	}
+	if (!bRunActive || RunWorld.Get() != World)
+	{
+		if (bRunActive)
+		{
+			FinishRun(TEXT("Quit"));
+		}
+		// One run per level load: after a death, wait for the next level (Retry / menu).
+		if (!bRunActive && World == RunWorld.Get())
+		{
+			return;
+		}
+		if (AActor* Director = UGameplayStatics::GetActorOfClass(World, DirectorClass))
+		{
+			StartRun(World, Director);
+		}
+		return;
+	}
+	PollRun();
+}
+
+void UArenaProgressionSubsystem::StartRun(UWorld* World, AActor* Director)
+{
+	bRunActive = true;
+	RunWorld = World;
+	RunDirector = Director;
+	Run = FArenaRunRecord();
+	Run.When = FDateTime::Now();
+	RunStartShards = ReadRunShards();
+
+	if (APlayerController* PC = World->GetFirstPlayerController())
+	{
+		if (APawn* Pawn = PC->GetPawn())
+		{
+			if (const UArenaWeaponComponent* W = Pawn->FindComponentByClass<UArenaWeaponComponent>())
+			{
+				Run.StartWeapon = W->DescribeStartingWeapon();
+			}
+		}
+	}
+
+	SpawnHandle = World->AddOnActorSpawnedHandler(FOnActorSpawned::FDelegate::CreateUObject(this, &UArenaProgressionSubsystem::OnActorSpawned));
+	if (EnemyClass)
+	{
+		for (TActorIterator<AActor> It(World, EnemyClass); It; ++It)
+		{
+			TrackEnemy(*It);
+		}
+	}
+	UE_LOG(LogArenaWeapons, Log, TEXT("Progression: Endless run started."));
+}
+
+void UArenaProgressionSubsystem::OnActorSpawned(AActor* Actor)
+{
+	TrackEnemy(Actor);
+}
+
+void UArenaProgressionSubsystem::TrackEnemy(AActor* Actor)
+{
+	if (Actor && EnemyClass && Actor->IsA(EnemyClass))
+	{
+		Actor->OnDestroyed.AddUniqueDynamic(this, &UArenaProgressionSubsystem::HandleEnemyDestroyed);
+	}
+}
+
+void UArenaProgressionSubsystem::HandleEnemyDestroyed(AActor* Actor)
+{
+	if (!bRunActive || !Actor || Actor->GetWorld() != RunWorld.Get())
+	{
+		return;
+	}
+	if (GetNum(Actor, TEXT("Health"), 1.f) > 0.f)
+	{
+		return; // removed for another reason (level change, kill-Z), not killed
+	}
+	++Run.Kills;
+	if (GetBool(Actor, TEXT("bElite"))) ++Run.EliteKills;
+	if (GetBool(Actor, TEXT("bIsBoss")))
+	{
+		++Run.BossKills;
+		// Floor-clear bonus for the boss room: 10 shards per floor number.
+		AwardShards(10 * FMath::Max(1, Run.Floor), FString::Printf(TEXT("FLOOR %d CLEARED"), Run.Floor), ShardBlue);
+	}
+	CheckMilestones();
+}
+
+void UArenaProgressionSubsystem::PollRun()
+{
+	AActor* Director = RunDirector.Get();
+	UWorld* World = RunWorld.Get();
+	if (!Director || !World)
+	{
+		return;
+	}
+	const int32 Floor = FMath::Max(1, (int32)GetNum(Director, TEXT("Floor"), 1.f));
+	const bool bNewFloor = Floor > Run.Floor;
+	Run.Floor = Floor;
+	Run.Rooms = FMath::Max(Run.Rooms, (int32)GetNum(Director, TEXT("Depth")) + 1);
+	Run.Wave = FMath::Max(Run.Wave, (int32)GetNum(Director, TEXT("Wave")));
+	Run.Seconds = GetNum(Director, TEXT("RunTime"), Run.Seconds);
+	if (bNewFloor)
+	{
+		CheckMilestones();
+	}
+
+	// Timed milestones, about once per second.
+	static float Accum = 0.f;
+	Accum += World->GetDeltaSeconds();
+	if (Accum > 1.f)
+	{
+		Accum = 0.f;
+		CheckMilestones();
+	}
+
+	APlayerController* PC = World->GetFirstPlayerController();
+	if (APawn* Pawn = PC ? PC->GetPawn() : nullptr)
+	{
+		if (GetBool(Pawn, TEXT("bDead")))
+		{
+			if (const UArenaWeaponComponent* W = Pawn->FindComponentByClass<UArenaWeaponComponent>())
+			{
+				Run.EndWeapons = W->DescribeLoadout();
+			}
+			FinishRun(TEXT("Died"));
+		}
+		else if (const UArenaWeaponComponent* W = Pawn->FindComponentByClass<UArenaWeaponComponent>())
+		{
+			Run.EndWeapons = W->DescribeLoadout();
+		}
+	}
+}
+
+void UArenaProgressionSubsystem::CheckMilestones()
+{
+	if (!Profile || !bRunActive)
+	{
+		return;
+	}
+	const FArenaRecords& R = Profile->Records;
+	for (const FMilestoneDef& M : MilestoneDefs())
+	{
+		if (Profile->Milestones.Contains(M.Id))
+		{
+			continue;
+		}
+		bool bDone = false;
+		switch (M.Kind)
+		{
+		case FMilestoneDef::EKind::Floor:       bDone = Run.Floor >= M.Value; break;
+		case FMilestoneDef::EKind::RunKills:    bDone = Run.Kills >= M.Value; break;
+		case FMilestoneDef::EKind::TotalKills:  bDone = R.TotalKills + Run.Kills >= M.Value; break;
+		case FMilestoneDef::EKind::TotalBosses: bDone = R.TotalBossKills + Run.BossKills >= M.Value; break;
+		case FMilestoneDef::EKind::RunMinutes:  bDone = Run.Seconds >= M.Value * 60.f; break;
+		case FMilestoneDef::EKind::TotalRuns:   bDone = false; break; // checked when a run ends
+		}
+		if (bDone)
+		{
+			Profile->Milestones.Add(M.Id);
+			Run.Milestones.Add(M.Text);
+			AwardShards(M.Shards, FString::Printf(TEXT("MILESTONE: %s"), *M.Text), RecordGold);
+			SaveProfile();
+		}
+	}
+}
+
+void UArenaProgressionSubsystem::AwardShards(int32 Amount, const FString& Why, const FLinearColor& Color)
+{
+	if (Amount <= 0) return;
+	if (CallWithNumber(GetGameInstance(), TEXT("AddShards"), Amount))
+	{
+		Run.BonusShards += Amount;
+		Toast(FString::Printf(TEXT("%s  +%d SHARDS"), *Why, Amount), Color);
+	}
+}
+
+void UArenaProgressionSubsystem::Toast(const FString& Text, const FLinearColor& Color) const
+{
+	UWorld* World = RunWorld.Get();
+	APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+	if (UArenaWeaponComponent* W = Pawn ? Pawn->FindComponentByClass<UArenaWeaponComponent>() : nullptr)
+	{
+		W->ShowToast(Text, Color);
+	}
+	UE_LOG(LogArenaWeapons, Log, TEXT("Progression: %s"), *Text);
+}
+
+void UArenaProgressionSubsystem::FinishRun(const FString& Reason)
+{
+	if (!bRunActive)
+	{
+		return;
+	}
+	bRunActive = false; // RunWorld stays set, so the same level never starts a second run
+	if (UWorld* World = RunWorld.Get())
+	{
+		World->RemoveOnActorSpawnedHandler(SpawnHandle);
+	}
+
+	Run.EndReason = Reason;
+	Run.Shards = FMath::Max(0, ReadRunShards() - RunStartShards);
+
+	// Runs that never really started (quit within a few seconds) aren't recorded.
+	if (Run.Seconds < 5.f && Run.Kills == 0)
+	{
+		return;
+	}
+
+	FArenaRecords& R = Profile->Records;
+	if (R.TotalRuns > 0) // no "new record" badges on the very first run
+	{
+		if (Run.Floor > R.BestFloor || (Run.Floor == R.BestFloor && Run.Rooms > R.BestRooms)) Run.NewRecords.Add(TEXT("Deepest run"));
+		if (Run.Kills > R.MostKills) Run.NewRecords.Add(TEXT("Most kills"));
+		if (Run.Seconds > R.LongestRun) Run.NewRecords.Add(TEXT("Longest run"));
+		if (Run.Shards > R.MostShards) Run.NewRecords.Add(TEXT("Most shards"));
+	}
+	R.BestFloor = FMath::Max(R.BestFloor, Run.Floor);
+	R.BestRooms = FMath::Max(R.BestRooms, Run.Rooms);
+	R.MostKills = FMath::Max(R.MostKills, Run.Kills);
+	R.LongestRun = FMath::Max(R.LongestRun, Run.Seconds);
+	R.MostShards = FMath::Max(R.MostShards, Run.Shards);
+	R.TotalRuns += 1;
+	R.TotalKills += Run.Kills;
+	R.TotalEliteKills += Run.EliteKills;
+	R.TotalBossKills += Run.BossKills;
+	R.TotalShardsEarned += Run.Shards;
+	R.TotalSeconds += Run.Seconds;
+
+	// Run-count milestones are paid now; the shards still count for this run.
+	for (const FMilestoneDef& M : MilestoneDefs())
+	{
+		if (M.Kind == FMilestoneDef::EKind::TotalRuns && R.TotalRuns >= M.Value && !Profile->Milestones.Contains(M.Id))
+		{
+			Profile->Milestones.Add(M.Id);
+			Run.Milestones.Add(M.Text);
+			if (CallWithNumber(GetGameInstance(), TEXT("AddShards"), M.Shards))
+			{
+				Run.BonusShards += M.Shards;
+				Run.Shards += M.Shards;
+				R.TotalShardsEarned += M.Shards;
+			}
+		}
+	}
+
+	Profile->History.Insert(Run, 0);
+	if (Profile->History.Num() > MaxHistory)
+	{
+		Profile->History.SetNum(MaxHistory);
+	}
+	SaveProfile();
+	LastRun = Run;
+	bHasLastRun = true;
+	UE_LOG(LogArenaWeapons, Log, TEXT("Progression: run saved (%s, floor %d, %d kills, %d shards). Runs: %d."),
+		*Reason, Run.Floor, Run.Kills, Run.Shards, R.TotalRuns);
+}
+
+void UArenaProgressionSubsystem::OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources)
+{
+	if (bRunActive && World && World == RunWorld.Get())
+	{
+		FinishRun(TEXT("Quit"));
+	}
+}
+
+// ============================================================================ Blueprint API
+FString UArenaProgressionSubsystem::GetRunSummaryText()
+{
+	if (bRunActive)
+	{
+		FinishRun(TEXT("Died"));
+	}
+	if (!bHasLastRun)
+	{
+		return FString();
+	}
+	const FArenaRunRecord& R = LastRun;
+	FString Out = FString::Printf(TEXT("\n\nFloor %d  -  room %d  -  wave %d  -  %s"), R.Floor, R.Rooms, R.Wave, *FormatTime(R.Seconds));
+	Out += FString::Printf(TEXT("\n%d kills  (%d elite, %d boss)"), R.Kills, R.EliteKills, R.BossKills);
+	Out += FString::Printf(TEXT("\n+%d SHARDS"), R.Shards);
+	if (R.BonusShards > 0)
+	{
+		Out += FString::Printf(TEXT("  (%d from kills, %d from floors and milestones)"), FMath::Max(0, R.Shards - R.BonusShards), R.BonusShards);
+	}
+	Out += FString::Printf(TEXT("   -   total %d"), GetShards());
+	if (R.Milestones.Num() > 0)
+	{
+		Out += TEXT("\nMilestones: ") + FString::Join(R.Milestones, TEXT(", "));
+	}
+	if (R.NewRecords.Num() > 0)
+	{
+		Out += TEXT("\nNEW RECORD: ") + FString::Join(R.NewRecords, TEXT(", "));
+	}
+	else if (Profile)
+	{
+		Out += FString::Printf(TEXT("\nBest: floor %d, room %d"), Profile->Records.BestFloor, Profile->Records.BestRooms);
+	}
+	// Next goal, so a lost run still points somewhere.
+	for (const FMilestoneDef& M : MilestoneDefs())
+	{
+		if (Profile && !Profile->Milestones.Contains(M.Id))
+		{
+			Out += FString::Printf(TEXT("\nNext milestone: %s  (+%d)"), *M.Text, M.Shards);
+			break;
+		}
+	}
+	return Out;
+}
+
+FArenaRecords UArenaProgressionSubsystem::GetRecords() const
+{
+	return Profile ? Profile->Records : FArenaRecords();
+}
+
+TArray<FArenaRunRecord> UArenaProgressionSubsystem::GetRunHistory() const
+{
+	return Profile ? Profile->History : TArray<FArenaRunRecord>();
+}
+
+TArray<FArenaMilestoneInfo> UArenaProgressionSubsystem::GetMilestones() const
+{
+	TArray<FArenaMilestoneInfo> Out;
+	for (const FMilestoneDef& M : MilestoneDefs())
+	{
+		FArenaMilestoneInfo I;
+		I.Id = M.Id;
+		I.Text = M.Text;
+		I.Shards = M.Shards;
+		I.bClaimed = Profile && Profile->Milestones.Contains(M.Id);
+		Out.Add(I);
+	}
+	return Out;
+}
+
+// ============================================================================ debug
+FString UArenaProgressionSubsystem::DebugDescribe() const
+{
+	if (!Profile) return TEXT("no profile");
+	const FArenaRecords& R = Profile->Records;
+	FString S = FString::Printf(TEXT("shards=%d runs=%d kills=%d bosses=%d bestFloor=%d bestRooms=%d mostKills=%d milestones=%d history=%d legacyBestWave=%d active=%d"),
+		GetShards(), R.TotalRuns, R.TotalKills, R.TotalBossKills, R.BestFloor, R.BestRooms, R.MostKills,
+		Profile->Milestones.Num(), Profile->History.Num(), R.LegacyBestWave, bRunActive ? 1 : 0);
+	if (bRunActive)
+	{
+		S += FString::Printf(TEXT(" | run: floor=%d rooms=%d wave=%d t=%.0f kills=%d elite=%d boss=%d bonus=%d start=%s"),
+			Run.Floor, Run.Rooms, Run.Wave, Run.Seconds, Run.Kills, Run.EliteKills, Run.BossKills, Run.BonusShards, *Run.StartWeapon);
+	}
+	return S;
+}
+
+namespace
+{
+	UArenaProgressionSubsystem* FindProgression(UWorld* World)
+	{
+		auto FromWorld = [](UWorld* W) -> UArenaProgressionSubsystem*
+		{
+			UGameInstance* GI = W ? W->GetGameInstance() : nullptr;
+			return GI ? GI->GetSubsystem<UArenaProgressionSubsystem>() : nullptr;
+		};
+		if (UArenaProgressionSubsystem* P = FromWorld(World)) return P;
+		if (GEngine)
+		{
+			for (const FWorldContext& Ctx : GEngine->GetWorldContexts())
+			{
+				if (Ctx.WorldType == EWorldType::PIE || Ctx.WorldType == EWorldType::Game)
+				{
+					if (UArenaProgressionSubsystem* P = FromWorld(Ctx.World())) return P;
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	FAutoConsoleCommandWithWorldAndArgs ProgressCmd(
+		TEXT("Drogunz.Progress"), TEXT("Print the progression profile and the current run"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
+		{
+			if (UArenaProgressionSubsystem* P = FindProgression(World)) UE_LOG(LogArenaWeapons, Log, TEXT("%s"), *P->DebugDescribe());
+		}));
+
+	FAutoConsoleCommandWithWorldAndArgs SummaryCmd(
+		TEXT("Drogunz.RunSummary"), TEXT("Print the end-of-run summary of the last run"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
+		{
+			if (UArenaProgressionSubsystem* P = FindProgression(World)) UE_LOG(LogArenaWeapons, Log, TEXT("%s"), *P->GetRunSummaryText());
+		}));
+}

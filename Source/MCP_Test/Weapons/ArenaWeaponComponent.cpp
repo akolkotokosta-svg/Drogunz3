@@ -1906,6 +1906,24 @@ void UArenaWeaponComponent::CloseArmory()
 	UGameplayStatics::SetGamePaused(this, false);
 }
 
+// ============================================================================ progression helpers
+FString UArenaWeaponComponent::DescribeStartingWeapon() const
+{
+	return ArenaWeaponData::Get(StartingWeapon).Name;
+}
+
+FString UArenaWeaponComponent::DescribeLoadout() const
+{
+	TArray<FString> Parts;
+	for (const FArenaSlot& S : Slots)
+	{
+		if (!S.bValid) continue;
+		const FArenaWeaponProgress& P = ProgressOf(S.Type);
+		Parts.Add(FString::Printf(TEXT("%s LV%d%s"), *ArenaWeaponData::Get(S.Type).Name, P.Level, P.bGiga ? TEXT(" GIGA") : TEXT("")));
+	}
+	return FString::Join(Parts, TEXT(" + "));
+}
+
 // ============================================================================ debug
 void UArenaWeaponComponent::DebugSetLevel(int32 Level)
 {

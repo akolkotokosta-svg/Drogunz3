@@ -113,6 +113,12 @@ public:
 	};
 	FHudState BuildHudState() const;
 
+	// Progression / UI
+	FString DescribeStartingWeapon() const;
+	/** "SHOTGUN LV2 + PISTOL LV0" */
+	FString DescribeLoadout() const;
+	void ShowToast(const FString& Text, const FLinearColor& Color) { Toast(Text, Color); }
+
 	// Debug (console: Arena.GiveWeapon, Arena.Armory, Arena.WeaponLevel, Arena.Giga, Arena.Variant)
 	void DebugSetLevel(int32 Level);
 	void DebugToggleGiga();
