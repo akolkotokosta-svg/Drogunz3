@@ -20,6 +20,7 @@ class APlayerController;
 class AArenaFX;
 class UArenaWeaponHUD;
 class UArenaArmoryWidget;
+class UUserWidget;
 
 /** One card in the armory. */
 struct FArenaArmoryOffer
@@ -260,6 +261,9 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<UArenaArmoryWidget> Armory;
+
+	UPROPERTY()
+	TObjectPtr<UUserWidget> EnemyBars;
 
 	UPROPERTY()
 	TSubclassOf<APawn> EnemyClass;

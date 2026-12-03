@@ -5,6 +5,9 @@
 #include "MCP_Test.h"
 #include "UI/ArenaWeaponHUD.h"
 #include "UI/ArenaArmoryWidget.h"
+#include "UI/ArenaEnemyBarsWidget.h"
+#include "Blueprint/WidgetTree.h"
+#include "Components/CanvasPanel.h"
 
 #include "Blueprint/UserWidget.h"
 #include "Components/CapsuleComponent.h"
@@ -129,6 +132,7 @@ void UArenaWeaponComponent::EndPlay(const EEndPlayReason::Type Reason)
 	}
 	if (Hud) Hud->RemoveFromParent();
 	if (Armory) Armory->RemoveFromParent();
+	if (EnemyBars) EnemyBars->RemoveFromParent();
 	Super::EndPlay(Reason);
 }
 
@@ -298,6 +302,19 @@ void UArenaWeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 		if (Hud)
 		{
 			Hud->AddToViewport(5);
+		}
+	}
+	if (!EnemyBars && PC && PC->IsLocalController())
+	{
+		EnemyBars = CreateWidget<UArenaEnemyBarsWidget>(PC, UArenaEnemyBarsWidget::StaticClass());
+		if (EnemyBars)
+		{
+			// A UserWidget without a root widget never ticks; give it an empty full-screen canvas.
+			if (EnemyBars->WidgetTree && !EnemyBars->WidgetTree->RootWidget)
+			{
+				EnemyBars->WidgetTree->RootWidget = EnemyBars->WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass());
+			}
+			EnemyBars->AddToViewport(3); // above WBP_HUD (boss bar chunk), below the weapon HUD
 		}
 	}
 
