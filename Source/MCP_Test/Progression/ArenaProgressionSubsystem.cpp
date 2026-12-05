@@ -147,6 +147,7 @@ void UArenaProgressionSubsystem::LoadProfile()
 		ImportLegacy();
 	}
 	CheckWeaponUnlocks(false);
+	EnsureUpgradeData();
 }
 
 void UArenaProgressionSubsystem::SaveProfile()
@@ -242,6 +243,28 @@ void UArenaProgressionSubsystem::StartRun(UWorld* World, AActor* Director)
 		}
 	}
 
+	// Stage 4: consume bought boosts and apply the equipped starting upgrades.
+	EnsureUpgradeData();
+	RunGrowthSteps = 0;
+	bReviveUsed = false;
+	for (int32 i = 0; i < (int32)EArenaBoost::Count; ++i)
+	{
+		RunBoosts[i] = Profile && Profile->BoostsReady.IsValidIndex(i) && Profile->BoostsReady[i] > 0;
+		if (RunBoosts[i]) Profile->BoostsReady[i] = 0;
+	}
+	SaveProfile();
+	if (APlayerController* PC0 = World->GetFirstPlayerController())
+	{
+		if (APawn* Pawn0 = PC0->GetPawn())
+		{
+			ApplyUpgradeSteps(Pawn0, 0, 0, true);
+			if (UArenaWeaponComponent* W0 = Pawn0->FindComponentByClass<UArenaWeaponComponent>())
+			{
+				if (RunBoosts[(int32)EArenaBoost::Veteran]) W0->DebugSetLevel(2);
+				if (RunBoosts[(int32)EArenaBoost::ArmoryReroll]) W0->AddArmoryRerolls(1);
+			}
+		}
+	}
 	SpawnHandle = World->AddOnActorSpawnedHandler(FOnActorSpawned::FDelegate::CreateUObject(this, &UArenaProgressionSubsystem::OnActorSpawned));
 	if (EnemyClass)
 	{
@@ -304,6 +327,18 @@ void UArenaProgressionSubsystem::PollRun()
 	if (bNewFloor)
 	{
 		CheckMilestones();
+		// Stage 4: equipped starting upgrades grow one step per floor cleared.
+		const int32 Steps = FMath::Min(Floor - 1, MaxGrowthSteps);
+		if (Steps > RunGrowthSteps && Profile && Profile->EquippedUpgrades.Num() > 0)
+		{
+			APlayerController* PCg = World->GetFirstPlayerController();
+			if (APawn* Pg = PCg ? PCg->GetPawn() : nullptr)
+			{
+				ApplyUpgradeSteps(Pg, RunGrowthSteps, Steps, false);
+				Toast(FString::Printf(TEXT("STARTING UPGRADES GROW  (%d / %d)"), Steps, MaxGrowthSteps), FLinearColor(0.6f, 1.f, 0.5f));
+			}
+			RunGrowthSteps = Steps;
+		}
 	}
 
 	// Timed milestones, about once per second.
@@ -318,7 +353,7 @@ void UArenaProgressionSubsystem::PollRun()
 	APlayerController* PC = World->GetFirstPlayerController();
 	if (APawn* Pawn = PC ? PC->GetPawn() : nullptr)
 	{
-		if (GetBool(Pawn, TEXT("bDead")))
+		if (GetBool(Pawn, TEXT("bDead")) && !TryRevive(Pawn))
 		{
 			if (const UArenaWeaponComponent* W = Pawn->FindComponentByClass<UArenaWeaponComponent>())
 			{
@@ -402,11 +437,14 @@ void UArenaProgressionSubsystem::FinishRun(const FString& Reason)
 	}
 
 	Run.EndReason = Reason;
+	PayEndOfRunBonus(); // Shard Sense + Shard Rush
 	Run.Shards = FMath::Max(0, ReadRunShards() - RunStartShards);
 
-	// Runs that never really started (quit within a few seconds) aren't recorded.
-	if (Run.Seconds < 5.f && Run.Kills == 0)
+	// Runs that never really started (no kills, quit within 30 s) aren't recorded.
+	if (Run.Seconds < 30.f && Run.Kills == 0)
 	{
+		LastRun = Run; // still show the death summary, just don't save it
+		bHasLastRun = true;
 		return;
 	}
 
@@ -580,6 +618,29 @@ namespace
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
 		{
 			if (UArenaProgressionSubsystem* P = FindProgression(World)) UE_LOG(LogArenaWeapons, Log, TEXT("%s"), *P->DebugDescribe());
+		}));
+
+	// Removes the newest run from the history and the lifetime totals (to undo test runs).
+	FAutoConsoleCommandWithWorldAndArgs RemoveLastRunCmd(
+		TEXT("Drogunz.RemoveLastRun"), TEXT("Remove the newest run from Run History and the totals (undo a test run)"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
+		{
+			UArenaProgressionSubsystem* P = FindProgression(World);
+			const FObjectPropertyBase* Prop = P ? CastField<FObjectPropertyBase>(P->GetClass()->FindPropertyByName(TEXT("Profile"))) : nullptr;
+			UArenaProfileSave* Save = Prop ? Cast<UArenaProfileSave>(Prop->GetObjectPropertyValue_InContainer(P)) : nullptr;
+			if (!Save || Save->History.Num() == 0) return;
+			const FArenaRunRecord Run = Save->History[0];
+			Save->History.RemoveAt(0);
+			FArenaRecords& R = Save->Records;
+			R.TotalRuns = FMath::Max(0, R.TotalRuns - 1);
+			R.TotalKills = FMath::Max(0, R.TotalKills - Run.Kills);
+			R.TotalEliteKills = FMath::Max(0, R.TotalEliteKills - Run.EliteKills);
+			R.TotalBossKills = FMath::Max(0, R.TotalBossKills - Run.BossKills);
+			R.TotalShardsEarned = FMath::Max(0, R.TotalShardsEarned - Run.Shards);
+			R.TotalSeconds = FMath::Max(0.f, R.TotalSeconds - Run.Seconds);
+			UGameplayStatics::SaveGameToSlot(Save, ProfileSlot, 0);
+			UE_LOG(LogArenaWeapons, Log, TEXT("Removed run %s (floor %d, %d kills). Runs now %d."),
+				*Run.When.ToString(TEXT("%m-%d %H:%M")), Run.Floor, Run.Kills, R.TotalRuns);
 		}));
 
 	FAutoConsoleCommandWithWorldAndArgs SummaryCmd(

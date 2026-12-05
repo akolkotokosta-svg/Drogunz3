@@ -14,6 +14,7 @@
 #include "Tickable.h"
 #include "ArenaProfileSave.h"
 #include "Weapons/ArenaWeaponTypes.h"
+#include "ArenaUpgradeTypes.h"
 #include "ArenaProgressionSubsystem.generated.h"
 
 /** A one-time milestone, for the hub UI. */
@@ -104,6 +105,26 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Drogunz|Weapons")
 	EArenaWeapon GetSelectedWeapon() const;
 
+	// ---- Starting upgrades & Shard Shop boosts (stage 4) ----
+	static constexpr int32 MaxEquipped = 3;
+
+	UFUNCTION(BlueprintPure, Category = "Drogunz|Upgrades")
+	TArray<FArenaUpgradeInfo> GetUpgrades() const;
+
+	/** Buys the next level (level 1 = you own it). */
+	UFUNCTION(BlueprintCallable, Category = "Drogunz|Upgrades")
+	bool TryBuyUpgradeLevel(EArenaStartUpgrade Upgrade);
+
+	/** Equips (if a slot is free) or unequips an owned upgrade. Returns 1 equipped, 2 unequipped, 0 refused. */
+	UFUNCTION(BlueprintCallable, Category = "Drogunz|Upgrades")
+	int32 ToggleEquipUpgrade(EArenaStartUpgrade Upgrade);
+
+	UFUNCTION(BlueprintPure, Category = "Drogunz|Upgrades")
+	TArray<FArenaBoostInfo> GetBoosts() const;
+
+	UFUNCTION(BlueprintCallable, Category = "Drogunz|Upgrades")
+	bool TryBuyBoost(EArenaBoost Boost);
+
 	// Debug
 	FString DebugDescribe() const;
 	FString DebugDescribeWeapons() const;
@@ -128,6 +149,35 @@ private:
 	static const TArray<FWeaponUnlockDef>& WeaponUnlockDefs();
 	void CheckWeaponUnlocks(bool bAnnounce);
 	bool SpendShards(int32 Amount);
+
+	struct FUpgradeDef
+	{
+		FString Name;
+		FString Desc;
+		float PerLevel;   // value per bought level
+		float PerFloor;   // growth per floor cleared in a run
+		FString Unit;     // "max HP", "% damage", ...
+		FName LegacyProp; // BP_ArenaSave field imported once
+	};
+	static const TArray<FUpgradeDef>& UpgradeDefs();
+	static int32 UpgradeCost(int32 CurrentLevel);
+	static constexpr int32 MaxUpgradeLevel = 5;
+	static constexpr int32 MaxGrowthSteps = 5;
+	struct FBoostDef { FString Name; FString Desc; int32 Cost; };
+	static const TArray<FBoostDef>& BoostDefs();
+
+	void EnsureUpgradeData();
+	float UpgradeValue(EArenaStartUpgrade U, int32 Steps) const;
+	bool IsEquipped(EArenaStartUpgrade U) const;
+	void ApplyUpgradeSteps(APawn* Pawn, int32 FromSteps, int32 ToSteps, bool bReset);
+	bool TryRevive(APawn* Pawn);
+	void PayEndOfRunBonus();
+
+	// Run state for stage 4
+	int32 RunGrowthSteps = 0;
+	bool RunBoosts[(int32)EArenaBoost::Count] = {};
+	bool bReviveUsed = false;
+	bool bUpgradesApplied = false;
 
 	void LoadProfile();
 	void SaveProfile();

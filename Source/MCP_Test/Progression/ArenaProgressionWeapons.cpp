@@ -242,6 +242,33 @@ namespace
 			if (P && bOk) UE_LOG(LogArenaWeapons, Log, TEXT("Unlock %s: %s"), *Args[0], P->TryUnlockWeapon(W) ? TEXT("OK") : TEXT("refused"));
 		}));
 
+	// Undo a purchase: relock a Shard-shop weapon and give its price back.
+	FAutoConsoleCommandWithWorldAndArgs RefundCmd(
+		TEXT("Drogunz.RefundWeapon"), TEXT("Drogunz.RefundWeapon <name>: relock a bought weapon and refund its Shards"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			UArenaProgressionSubsystem* P = FindProgressionForWeapons(World);
+			bool bOk = false;
+			const EArenaWeapon W = Args.Num() ? ArenaWeaponData::FromName(Args[0], bOk) : EArenaWeapon::Pistol;
+			if (!P || !bOk) return;
+			int32 Cost = 0;
+			for (const FArenaWeaponUnlockInfo& I : P->GetWeaponUnlocks()) if (I.Weapon == W) Cost = I.Cost;
+			const FObjectPropertyBase* Prop = CastField<FObjectPropertyBase>(P->GetClass()->FindPropertyByName(TEXT("Profile")));
+			UArenaProfileSave* Save = Prop ? Cast<UArenaProfileSave>(Prop->GetObjectPropertyValue_InContainer(P)) : nullptr;
+			if (!Save || Cost <= 0 || !Save->UnlockedWeapons.Contains(WeaponId(W))) return;
+			Save->UnlockedWeapons.Remove(WeaponId(W));
+			if (Save->SelectedWeapon == WeaponId(W)) Save->SelectedWeapon = WeaponId(EArenaWeapon::Pistol);
+			UGameplayStatics::SaveGameToSlot(Save, TEXT("DrogunzProfile"), 0);
+			UGameInstance* GI = World ? World->GetGameInstance() : nullptr;
+			UObject* Shards = CallReturningObject(GI, TEXT("GetSave"));
+			if (FIntProperty* SP = Shards ? CastField<FIntProperty>(Shards->GetClass()->FindPropertyByName(TEXT("Shards"))) : nullptr)
+			{
+				SP->SetPropertyValue_InContainer(Shards, SP->GetPropertyValue_InContainer(Shards) + Cost);
+				if (UFunction* SaveNow = GI->FindFunction(TEXT("SaveNow"))) GI->ProcessEvent(SaveNow, nullptr);
+			}
+			UE_LOG(LogArenaWeapons, Log, TEXT("Refunded %s: relocked, +%d shards."), *Args[0], Cost);
+		}));
+
 	FAutoConsoleCommandWithWorldAndArgs SelectCmd(
 		TEXT("Drogunz.SelectWeapon"), TEXT("Drogunz.SelectWeapon <name>: starting weapon for the next Endless run"),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)

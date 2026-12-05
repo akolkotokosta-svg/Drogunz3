@@ -40,6 +40,7 @@ private:
 	UFUNCTION() void OnSlot0();
 	UFUNCTION() void OnSlot1();
 	UFUNCTION() void OnBack();
+	UFUNCTION() void OnReroll();
 
 	void Pick(int32 Action);
 

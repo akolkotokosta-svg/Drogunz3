@@ -75,4 +75,10 @@ public:
 	UPROPERTY(SaveGame) TArray<FName> UnlockedWeapons;
 	/** Starting weapon for the next Endless run. */
 	UPROPERTY(SaveGame) FName SelectedWeapon;
+
+	// Stage 4: starting upgrades (level per EArenaStartUpgrade), the 3 equipped ones, and bought boosts.
+	UPROPERTY(SaveGame) bool bImportedUpgrades = false;
+	UPROPERTY(SaveGame) TArray<int32> UpgradeLevels;
+	UPROPERTY(SaveGame) TArray<int32> EquippedUpgrades;
+	UPROPERTY(SaveGame) TArray<int32> BoostsReady;
 };

@@ -116,6 +116,10 @@ public:
 
 	// Progression / UI
 	FString DescribeStartingWeapon() const;
+	void AddArmoryRerolls(int32 Count) { ArmoryRerolls += Count; }
+	int32 GetArmoryRerolls() const { return ArmoryRerolls; }
+	/** Rolls new armory offers (Shard Shop boost). */
+	bool RerollArmory();
 	/** "SHOTGUN LV2 + PISTOL LV0" */
 	FString DescribeLoadout() const;
 	void ShowToast(const FString& Text, const FLinearColor& Color) { Toast(Text, Color); }
@@ -252,6 +256,7 @@ private:
 	TWeakObjectPtr<UObject> CardsAtBossDeath;
 
 	TArray<FArenaArmoryOffer> Offers;
+	int32 ArmoryRerolls = 0;
 
 	UPROPERTY()
 	TObjectPtr<AArenaFX> LaserBeams[3];

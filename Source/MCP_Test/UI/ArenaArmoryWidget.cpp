@@ -124,6 +124,17 @@ void UArenaArmoryWidget::ShowOffers()
 		Row->AddChildToHorizontalBox(B)->SetPadding(FMargin(10.f, 0.f));
 		if (!FirstButton) FirstButton = B;
 	}
+	// Shard Shop boost: reroll the offers once.
+	if (W->GetArmoryRerolls() > 0)
+	{
+		UVerticalBox* C = nullptr;
+		UButton* B = MakeCard(150.f, 420.f, C);
+		C->AddChildToVerticalBox(MakeText(TEXT("BOOST"), 12.f, FLinearColor(0.45f, 0.8f, 1.f)));
+		C->AddChildToVerticalBox(MakeText(TEXT("REROLL"), 24.f, FLinearColor(0.45f, 0.8f, 1.f)))->SetPadding(FMargin(0, 6, 0, 8));
+		C->AddChildToVerticalBox(MakeText(FString::Printf(TEXT("New offers.\n%d left"), W->GetArmoryRerolls()), 13.f, FLinearColor(0.88f, 0.88f, 0.9f), true));
+		B->OnClicked.AddDynamic(this, &UArenaArmoryWidget::OnReroll);
+		Row->AddChildToHorizontalBox(B)->SetPadding(FMargin(10.f, 0.f));
+	}
 	bFocusPending = true;
 }
 
@@ -163,6 +174,7 @@ void UArenaArmoryWidget::OnCard3() { Pick(3); }
 void UArenaArmoryWidget::OnSlot0() { Pick(10); }
 void UArenaArmoryWidget::OnSlot1() { Pick(11); }
 void UArenaArmoryWidget::OnBack() { Pick(20); }
+void UArenaArmoryWidget::OnReroll() { Pick(30); }
 
 void UArenaArmoryWidget::Pick(int32 Action)
 {
@@ -210,6 +222,10 @@ void UArenaArmoryWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	else if (Action == 20)
 	{
 		ShowOffers();
+	}
+	else if (Action == 30)
+	{
+		if (W->RerollArmory()) ShowOffers();
 	}
 }
 

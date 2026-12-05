@@ -1935,6 +1935,14 @@ void UArenaWeaponComponent::CloseArmory()
 }
 
 // ============================================================================ progression helpers
+bool UArenaWeaponComponent::RerollArmory()
+{
+	if (ArmoryRerolls <= 0) return false;
+	--ArmoryRerolls;
+	BuildOffers();
+	return true;
+}
+
 FString UArenaWeaponComponent::DescribeStartingWeapon() const
 {
 	return ArenaWeaponData::Get(StartingWeapon).Name;
