@@ -125,6 +125,17 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Drogunz|Upgrades")
 	bool TryBuyBoost(EArenaBoost Boost);
 
+	// ---- Story cutscenes (2026-12-06, see UI/ArenaComicWidget.h) ----
+	bool IsStorySeen(int32 Chapter) const;
+	void MarkStorySeen(int32 Chapter);
+	/** Queues a chapter for the next calm moment (results screen, hub). */
+	void QueueStory(int32 Chapter);
+	/** Next queued chapter that has not been seen, or 0. */
+	int32 PopStory();
+	/** Runs in the history that ended in death. */
+	int32 CountDeaths() const;
+	void ResetStory();
+
 	// ---- Levels (2026-12-06): FACILITY (Endless_Main) and DUNES (Desert_Main) ----
 	static const FName LevelFacility;
 	static const FName LevelDunes;

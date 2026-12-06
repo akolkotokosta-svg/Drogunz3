@@ -80,6 +80,10 @@ public:
 	UPROPERTY(SaveGame) TArray<FName> UnlockedLevels;
 	UPROPERTY(SaveGame) FName SelectedLevel;
 
+	/** Story comic chapters already shown, and chapters waiting for a calm moment (2026-12-06). */
+	UPROPERTY(SaveGame) TArray<int32> StorySeen;
+	UPROPERTY(SaveGame) TArray<int32> StoryPending;
+
 	// Stage 4: starting upgrades (level per EArenaStartUpgrade), the 3 equipped ones, and bought boosts.
 	UPROPERTY(SaveGame) bool bImportedUpgrades = false;
 	UPROPERTY(SaveGame) TArray<int32> UpgradeLevels;

@@ -1,5 +1,6 @@
 #include "UI/ArenaRunScreens.h"
 #include "UI/DrogunzStyle.h"
+#include "UI/ArenaComicWidget.h"
 #include "Weapons/ArenaWeaponComponent.h"
 #include "Weapons/ArenaWeaponData.h"
 #include "Weapons/ArenaWeaponVisuals.h"
@@ -139,6 +140,8 @@ UUserWidget* UArenaRunResultsWidget::ShowRunResults(UObject* WorldContext, const
 	Mode.SetWidgetToFocus(Widget->TakeWidget());
 	PC->SetInputMode(Mode);
 	PC->bShowMouseCursor = true;
+	// Story chapters earned by this run (first death, third death, Zone 02) play over the results.
+	UArenaComicWidget::OnRunEnded(PC, InTitle == TEXT("YOU DIED"), Widget);
 	return Widget;
 }
 

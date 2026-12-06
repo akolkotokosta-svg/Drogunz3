@@ -1,5 +1,7 @@
 #include "ArenaHubWidgets.h"
 #include "UI/DrogunzStyle.h"
+#include "UI/ArenaComicWidget.h"
+#include "Containers/Ticker.h"
 #include "Progression/ArenaProgressionSubsystem.h"
 #include "Weapons/ArenaWeaponData.h"
 #include "MCP_Test.h"
@@ -101,6 +103,14 @@ void UArenaHubWidget::NativeConstruct()
 	BuildCards(ShopGrid, EArenaHubCardKind::Boost, (int32)EArenaBoost::Count + (int32)EArenaPerk::Count, 6); // boosts, then permanent perks
 	ShowPage(0);
 	RefreshAll();
+	// A story chapter waiting for a calm moment (e.g. Zone 02 after unlocking THE DUNES) plays here,
+	// once whoever opened the hub has finished setting focus.
+	TWeakObjectPtr<UArenaHubWidget> Self = this;
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Self](float)
+	{
+		if (Self.IsValid() && Self->IsInViewport()) UArenaComicWidget::PlayPending(Self.Get(), Self.Get());
+		return false;
+	}), 0.35f);
 }
 
 void UArenaHubWidget::BuildCards(UPanelWidget* Grid, EArenaHubCardKind Kind, int32 Count, int32 Columns)
@@ -451,6 +461,7 @@ void UArenaHubWidget::OnMapButton()
 		{
 			P->SelectLevel(Dunes);
 			Message(TEXT("THE DUNES unlocked"), FLinearColor(1.f, 0.82f, 0.2f));
+			UArenaComicWidget::PlayPending(this, this); // Zone 02 comic, right away
 		}
 		else
 		{

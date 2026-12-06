@@ -1,5 +1,6 @@
 #include "ArenaProgressionSubsystem.h"
 #include "MCP_Test.h"
+#include "UI/ArenaComicWidget.h"
 #include "Weapons/ArenaWeaponComponent.h"
 
 #include "Engine/Engine.h"
@@ -284,6 +285,7 @@ void UArenaProgressionSubsystem::StartRun(UWorld* World, AActor* Director)
 		}
 	}
 	UE_LOG(LogArenaWeapons, Log, TEXT("Progression: Endless run started."));
+	UArenaComicWidget::OnRunStarted(World); // story intro / Zone 02 chapter
 }
 
 void UArenaProgressionSubsystem::OnActorSpawned(AActor* Actor)
@@ -705,6 +707,7 @@ void UArenaProgressionSubsystem::GrantLevel(FName Level, bool bAnnounce)
 {
 	if (!Profile || IsLevelUnlocked(Level)) return;
 	Profile->UnlockedLevels.AddUnique(Level);
+	if (Level == LevelDunes) QueueStory(4); // the Zone 02 comic plays at the next calm moment
 	SaveProfile();
 	if (bAnnounce) Toast(FString::Printf(TEXT("NEW LEVEL UNLOCKED: %s"), *LevelDisplayName(Level)), FLinearColor(1.f, 0.82f, 0.2f));
 }
@@ -777,4 +780,61 @@ namespace
 			UE_LOG(LogArenaWeapons, Log, TEXT("Removed run %d (%s, floor %d, %d kills). Runs now %d."),
 				Index, *Run.When.ToString(TEXT("%m-%d %H:%M")), Run.Floor, Run.Kills, R.TotalRuns);
 		}));
+}
+
+// ============================================================================ story cutscenes (2026-12-06)
+bool UArenaProgressionSubsystem::IsStorySeen(int32 Chapter) const
+{
+	return Profile && Profile->StorySeen.Contains(Chapter);
+}
+
+void UArenaProgressionSubsystem::MarkStorySeen(int32 Chapter)
+{
+	if (!Profile) return;
+	Profile->StorySeen.AddUnique(Chapter);
+	Profile->StoryPending.Remove(Chapter);
+	SaveProfile();
+}
+
+void UArenaProgressionSubsystem::QueueStory(int32 Chapter)
+{
+	if (!Profile || IsStorySeen(Chapter) || Profile->StoryPending.Contains(Chapter)) return;
+	Profile->StoryPending.Add(Chapter);
+	Profile->StoryPending.Sort();
+	SaveProfile();
+}
+
+int32 UArenaProgressionSubsystem::PopStory()
+{
+	if (!Profile) return 0;
+	while (Profile->StoryPending.Num() > 0)
+	{
+		const int32 C = Profile->StoryPending[0];
+		Profile->StoryPending.RemoveAt(0);
+		if (!IsStorySeen(C))
+		{
+			SaveProfile();
+			return C;
+		}
+	}
+	SaveProfile();
+	return 0;
+}
+
+int32 UArenaProgressionSubsystem::CountDeaths() const
+{
+	int32 N = 0;
+	if (Profile)
+	{
+		for (const FArenaRunRecord& R : Profile->History) N += R.EndReason == TEXT("Died") ? 1 : 0;
+	}
+	return N;
+}
+
+void UArenaProgressionSubsystem::ResetStory()
+{
+	if (!Profile) return;
+	Profile->StorySeen.Reset();
+	Profile->StoryPending.Reset();
+	SaveProfile();
 }
