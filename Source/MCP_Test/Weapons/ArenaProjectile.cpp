@@ -231,7 +231,7 @@ void AArenaProjectile::OnBounce(const FHitResult& Hit, const FVector& ImpactVelo
 	}
 	if (UArenaWeaponComponent* W = Weapon.Get())
 	{
-		W->SpawnImpact(Hit.ImpactPoint, Hit.ImpactNormal, 0.6f);
+		W->SpawnImpact(Hit.ImpactPoint, Hit.ImpactNormal, 0.6f, WeaponType);
 	}
 	if (Fuse > 0.f)
 	{
@@ -266,7 +266,7 @@ void AArenaProjectile::Finish(const FVector& Where, bool bExplode)
 	}
 	else if (UArenaWeaponComponent* W = Weapon.Get())
 	{
-		W->SpawnImpact(Where, -GetActorForwardVector(), 1.f);
+		W->SpawnImpact(Where, -GetActorForwardVector(), 1.f, WeaponType);
 	}
 	Destroy();
 }

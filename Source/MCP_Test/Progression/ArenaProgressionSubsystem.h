@@ -126,6 +126,15 @@ public:
 	bool TryBuyBoost(EArenaBoost Boost);
 
 	// Debug
+	// ---- Stage 5: Tab overlay and results screen ----
+	/** Floor, room, wave, time, kills and shards of the run in progress. */
+	FString GetRunStatusText() const;
+	/** Equipped starting upgrades with their value right now (growth included), and this run's boosts. */
+	FString GetRunUpgradesText() const;
+	/** The run that just ended (for the results screen). False when there is none. */
+	UFUNCTION(BlueprintPure, Category = "Drogunz|Progression")
+	bool GetLastRun(FArenaRunRecord& OutRun) const;
+
 	FString DebugDescribe() const;
 	FString DebugDescribeWeapons() const;
 

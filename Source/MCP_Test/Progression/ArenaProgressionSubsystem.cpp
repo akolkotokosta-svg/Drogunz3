@@ -247,6 +247,7 @@ void UArenaProgressionSubsystem::StartRun(UWorld* World, AActor* Director)
 	EnsureUpgradeData();
 	RunGrowthSteps = 0;
 	bReviveUsed = false;
+	bUpgradesApplied = false;
 	for (int32 i = 0; i < (int32)EArenaBoost::Count; ++i)
 	{
 		RunBoosts[i] = Profile && Profile->BoostsReady.IsValidIndex(i) && Profile->BoostsReady[i] > 0;
@@ -324,6 +325,19 @@ void UArenaProgressionSubsystem::PollRun()
 	Run.Rooms = FMath::Max(Run.Rooms, (int32)GetNum(Director, TEXT("Depth")) + 1);
 	Run.Wave = FMath::Max(Run.Wave, (int32)GetNum(Director, TEXT("Wave")));
 	Run.Seconds = GetNum(Director, TEXT("RunTime"), Run.Seconds);
+	// The player Blueprint's own BeginPlay can run after StartRun and reset HP / damage / fire rate to
+	// their defaults, so the starting upgrades are applied again, cleanly, one second into the run.
+	if (!bUpgradesApplied && Run.Seconds >= 1.f)
+	{
+		bUpgradesApplied = true;
+		if (APlayerController* PC = World->GetFirstPlayerController())
+		{
+			if (APawn* Pawn = PC->GetPawn())
+			{
+				ApplyUpgradeSteps(Pawn, 0, RunGrowthSteps, true);
+			}
+		}
+	}
 	if (bNewFloor)
 	{
 		CheckMilestones();

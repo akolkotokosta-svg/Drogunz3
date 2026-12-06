@@ -21,6 +21,10 @@ class AArenaFX;
 class UArenaWeaponHUD;
 class UArenaArmoryWidget;
 class UUserWidget;
+class UStaticMeshComponent;
+class UNiagaraComponent;
+class UNiagaraSystem;
+class AArenaProjectile;
 
 /** One card in the armory. */
 struct FArenaArmoryOffer
@@ -86,7 +90,9 @@ public:
 	void Explode(const FVector& Center, float Radius, float Damage, EArenaWeapon Weapon, float Knockback,
 		const FLinearColor& Color, float BurnDps = 0.f, float BurnTime = 0.f);
 	void SpawnCluster(EArenaWeapon Weapon, const FVector& Center, int32 Count, float Damage, float Radius, const FLinearColor& Color);
-	void SpawnImpact(const FVector& Where, const FVector& Normal, float Scale);
+	void SpawnImpact(const FVector& Where, const FVector& Normal, float Scale, EArenaWeapon Type = EArenaWeapon::Count);
+	/** Stage 5: trail Niagara for a player projectile (ArenaWeaponPresentation.cpp). */
+	void AttachTrail(AArenaProjectile* Projectile, EArenaWeapon Type, const FLinearColor& Color, float Scale);
 
 	// Armory (called by UArenaArmoryWidget)
 	const TArray<FArenaArmoryOffer>& GetOffers() const { return Offers; }
@@ -122,6 +128,14 @@ public:
 	bool RerollArmory();
 	/** "SHOTGUN LV2 + PISTOL LV0" */
 	FString DescribeLoadout() const;
+
+	// ---- Stage 5: Tab overlay ----
+	bool GetSlotWeapon(int32 Slot, EArenaWeapon& OutType) const;
+	int32 GetActiveSlotIndex() const { return ActiveSlot; }
+	/** Variant, mastery, giga and the main stats of the weapon in a slot (several lines). */
+	FString DescribeSlotDetails(int32 Slot) const;
+	/** Player bonuses from level-up cards and upgrades (damage, fire rate, projectiles, bounces, HP, speed). */
+	FString DescribeCards() const;
 	void ShowToast(const FString& Text, const FLinearColor& Color) { Toast(Text, Color); }
 
 	// Debug (console: Arena.GiveWeapon, Arena.Armory, Arena.WeaponLevel, Arena.Giga, Arena.Variant)
@@ -284,4 +298,47 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<UObject> MuzzleFX;
+
+	// ---- Stage 5 visuals: model in the hand, animations, Niagara (ArenaWeaponPresentation.cpp) ----
+	void TickVisuals(float Dt);
+	void RefreshWeaponModel();
+	FVector GunTip() const;
+	void PlayAnim(const TCHAR* Path, float Rate, float BlendIn = 0.06f);
+	UNiagaraComponent* SpawnFX(const TCHAR* Path, const FVector& Where, const FRotator& Rot, float Scale,
+		const FLinearColor* Color = nullptr);
+	void ShotFX(EArenaWeapon Type, const FLinearColor& Color, float Scale = 1.f);
+	void BeamFX(EArenaWeapon Type, const FVector& Start, const FVector& End, const FLinearColor& Color, float Width, float Life);
+	void ExplosionFX(EArenaWeapon Type, const FVector& Center, float Radius, const FLinearColor& Color);
+	bool LaserFX(int32 Index, bool bOn, const FVector& Start, const FVector& End, const FLinearColor& Color);
+	void SetFlame(bool bOn);
+
+	UPROPERTY()
+	TObjectPtr<UStaticMeshComponent> GunMesh;
+
+	UPROPERTY()
+	TObjectPtr<UNiagaraComponent> FlameStream;
+
+	UPROPERTY()
+	TObjectPtr<UNiagaraComponent> FistAura[2];
+
+	UPROPERTY()
+	TObjectPtr<UNiagaraComponent> LaserNS[3];
+
+	UPROPERTY()
+	TArray<TObjectPtr<UNiagaraComponent>> TimedFX;
+	TArray<float> TimedFXEnd;
+
+	EArenaWeapon ShownWeapon = EArenaWeapon::Count;
+	FVector GunTipLocal = FVector::ZeroVector;
+	float FlameUntil = 0.f;
+	bool bGunBoneHidden = false;
+	void OnOverlayPressed();
+	void OnOverlayReleased();
+	bool bEndlessRun = false;
+	UPROPERTY()
+	TObjectPtr<UUserWidget> RunOverlay;
+	float LaserSeen[3] = { -1.f, -1.f, -1.f };
+	float LastFireAnim = -1.f;
+	FString AppliedTune;
+	TMap<TWeakObjectPtr<AActor>, TWeakObjectPtr<UNiagaraComponent>> BurnFX;
 };

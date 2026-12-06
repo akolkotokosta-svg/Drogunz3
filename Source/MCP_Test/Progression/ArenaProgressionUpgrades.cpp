@@ -335,3 +335,51 @@ namespace
 			UE_LOG(LogArenaWeapons, Log, TEXT("Granted boost %d for the next run."), B);
 		}));
 }
+
+// ============================================================================ stage 5: Tab overlay
+FString UArenaProgressionSubsystem::GetRunStatusText() const
+{
+	if (!bRunActive) return TEXT("No run in progress");
+	const int32 Secs = FMath::Max(0, (int32)Run.Seconds);
+	const int32 Earned = FMath::Max(0, ReadRunShards() - RunStartShards);
+	return FString::Printf(TEXT("FLOOR %d   ROOM %d   WAVE %d   %d:%02d\n%d kills  (%d elite, %d boss)   +%d shards"),
+		Run.Floor, Run.Rooms, Run.Wave, Secs / 60, Secs % 60, Run.Kills, Run.EliteKills, Run.BossKills, Earned);
+}
+
+FString UArenaProgressionSubsystem::GetRunUpgradesText() const
+{
+	FString Out;
+	int32 Shown = 0;
+	for (int32 i = 0; i < (int32)EArenaStartUpgrade::Count; ++i)
+	{
+		const EArenaStartUpgrade U = (EArenaStartUpgrade)i;
+		if (!IsEquipped(U)) continue;
+		const FUpgradeDef& D = UpgradeDefs()[i];
+		const int32 Level = Profile && Profile->UpgradeLevels.IsValidIndex(i) ? Profile->UpgradeLevels[i] : 0;
+		const float Now = UpgradeValue(U, RunGrowthSteps);
+		const float Max = UpgradeValue(U, MaxGrowthSteps);
+		const TCHAR* Sign = U == EArenaStartUpgrade::Reflexes ? TEXT("-") : TEXT("+");
+		Out += FString::Printf(TEXT("%s  LV%d   %s%s%s   (growth %d/%d, max %s%s)\n"),
+			*D.Name.ToUpper(), Level, Sign, *FString::SanitizeFloat(FMath::RoundToFloat(Now * 10.f) / 10.f, 0), *D.Unit,
+			FMath::Min(RunGrowthSteps, MaxGrowthSteps), MaxGrowthSteps, Sign, *FString::SanitizeFloat(FMath::RoundToFloat(Max * 10.f) / 10.f, 0));
+		++Shown;
+	}
+	if (Shown == 0) Out += TEXT("No starting upgrades equipped (Upgrades tab in the hub)\n");
+	TArray<FString> Boosts;
+	for (int32 i = 0; i < (int32)EArenaBoost::Count; ++i)
+	{
+		if (!RunBoosts[i]) continue;
+		FString Name = BoostDefs()[i].Name;
+		if ((EArenaBoost)i == EArenaBoost::Revive) Name += bReviveUsed ? TEXT(" (used)") : TEXT(" (ready)");
+		Boosts.Add(Name);
+	}
+	Out += Boosts.Num() > 0 ? TEXT("Boosts: ") + FString::Join(Boosts, TEXT(", ")) : FString(TEXT("Boosts: none this run"));
+	return Out;
+}
+
+bool UArenaProgressionSubsystem::GetLastRun(FArenaRunRecord& OutRun) const
+{
+	if (!bHasLastRun) return false;
+	OutRun = LastRun;
+	return true;
+}
