@@ -1,6 +1,7 @@
 #include "ArenaProgressionSubsystem.h"
 #include "MCP_Test.h"
 #include "UI/ArenaComicWidget.h"
+#include "Audio/DrogunzAudio.h"
 #include "Weapons/ArenaWeaponComponent.h"
 
 #include "Engine/Engine.h"
@@ -298,6 +299,7 @@ void UArenaProgressionSubsystem::TrackEnemy(AActor* Actor)
 	if (Actor && EnemyClass && Actor->IsA(EnemyClass))
 	{
 		Actor->OnDestroyed.AddUniqueDynamic(this, &UArenaProgressionSubsystem::HandleEnemyDestroyed);
+		DrogunzAudio::EnemySpawned(Actor);
 	}
 }
 
@@ -312,6 +314,7 @@ void UArenaProgressionSubsystem::HandleEnemyDestroyed(AActor* Actor)
 		return; // removed for another reason (level change, kill-Z), not killed
 	}
 	++Run.Kills;
+	DrogunzAudio::EnemyKilled(Actor, GetBool(Actor, TEXT("bIsBoss")));
 	if (GetBool(Actor, TEXT("bElite"))) ++Run.EliteKills;
 	if (GetBool(Actor, TEXT("bIsBoss")))
 	{

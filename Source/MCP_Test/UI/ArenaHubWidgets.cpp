@@ -1,6 +1,7 @@
 #include "ArenaHubWidgets.h"
 #include "UI/DrogunzStyle.h"
 #include "UI/ArenaComicWidget.h"
+#include "Audio/DrogunzAudio.h"
 #include "Containers/Ticker.h"
 #include "Progression/ArenaProgressionSubsystem.h"
 #include "Weapons/ArenaWeaponData.h"
@@ -461,6 +462,7 @@ void UArenaHubWidget::OnMapButton()
 		{
 			P->SelectLevel(Dunes);
 			Message(TEXT("THE DUNES unlocked"), FLinearColor(1.f, 0.82f, 0.2f));
+			DrogunzAudio::UI(this, TEXT("Purchase"));
 			UArenaComicWidget::PlayPending(this, this); // Zone 02 comic, right away
 		}
 		else

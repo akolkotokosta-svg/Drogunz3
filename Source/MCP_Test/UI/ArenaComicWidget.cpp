@@ -1,6 +1,7 @@
 #include "UI/ArenaComicWidget.h"
 #include "MCP_Test.h"
 #include "Progression/ArenaProgressionSubsystem.h"
+#include "Audio/DrogunzAudio.h"
 
 #include "Blueprint/WidgetLayoutLibrary.h"
 #include "Components/Border.h"
@@ -257,6 +258,7 @@ void UArenaComicWidget::Go(int32 NewIndex)
 		return;
 	}
 	if (NewIndex < 0 || NewIndex == Current) return;
+	DrogunzAudio::UI(this, TEXT("Page"), 0.6f);
 	Direction = NewIndex > Current ? 1.f : -1.f;
 	Target = NewIndex;
 	Phase = 1;

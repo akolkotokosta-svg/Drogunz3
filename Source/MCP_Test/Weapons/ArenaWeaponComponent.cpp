@@ -3,6 +3,7 @@
 #include "ArenaProjectile.h"
 #include "ArenaFX.h"
 #include "ArenaWeaponVisuals.h"
+#include "Audio/DrogunzAudio.h"
 #include "NiagaraComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "MCP_Test.h"
@@ -354,6 +355,7 @@ void UArenaWeaponComponent::SelectSlot(int32 Slot)
 		if (Beam) Beam->SetActorHiddenInGame(true);
 	}
 	ActiveSlot = Slot;
+	DrogunzAudio::Equip(this, Active().Type);
 	Active().NextFireTime = FMath::Max(Active().NextFireTime, Now() + 0.25f);
 	if (bTriggerHeld)
 	{
@@ -642,6 +644,8 @@ void UArenaWeaponComponent::StartReload(FArenaSlot& S, const FArenaWeaponStats& 
 					S.bBonusMag = true;
 					Toast(TEXT("PERFECT RELOAD  +25% DAMAGE"), Gold);
 					FlashMeter(TEXT("PERFECT!"), FLinearColor(1.f, 0.82f, 0.18f));
+					DrogunzAudio::ReloadDone(this, S.Type);
+					DrogunzAudio::Play(this, TEXT("Weapons/PerfectReload"), 0.7f);
 					CallOwnerFunction(TEXT("AddShake"), 4.f, true);
 				}
 				else
@@ -649,6 +653,7 @@ void UArenaWeaponComponent::StartReload(FArenaSlot& S, const FArenaWeaponStats& 
 					S.ReloadEnd += 0.5f;
 					Toast(TEXT("JAMMED"), FLinearColor(1.f, 0.3f, 0.2f));
 					FlashMeter(TEXT("JAMMED"), FLinearColor(1.f, 0.2f, 0.15f));
+					DrogunzAudio::Play(this, TEXT("Weapons/Jam"), 0.8f);
 				}
 			}
 			return;
@@ -657,6 +662,7 @@ void UArenaWeaponComponent::StartReload(FArenaSlot& S, const FArenaWeaponStats& 
 		float Time = St.ReloadTime;
 		if (S.Type == EArenaWeapon::Pistol && S.Ammo > 0) Time *= 0.6f; // tactical reload
 		S.bReloading = true;
+		DrogunzAudio::ReloadStart(this, S.Type);
 		S.bActiveReloadTried = false;
 		S.bBonusMag = false;
 		S.ReloadStart = T;
@@ -667,6 +673,7 @@ void UArenaWeaponComponent::StartReload(FArenaSlot& S, const FArenaWeaponStats& 
 	case EArenaReloadStyle::PerRound:
 		if (S.bReloading || S.Ammo >= St.Mag) return;
 		S.bReloading = true;
+		DrogunzAudio::ReloadStart(this, S.Type);
 		S.ReloadStart = T;
 		S.ReloadEnd = T + St.ReloadTime;
 		PlayAnim(ArenaWeaponVisuals::ReloadAnim(St.ReloadTime), 1.f, 0.1f);
@@ -675,6 +682,7 @@ void UArenaWeaponComponent::StartReload(FArenaSlot& S, const FArenaWeaponStats& 
 		// Manual vent (laser, plasma). The flamethrower just refills on its own.
 		if (St.ReloadTime <= 0.f || S.bReloading || S.Heat <= 0.f) return;
 		S.bReloading = true;
+		DrogunzAudio::ReloadStart(this, S.Type);
 		S.ReloadStart = T;
 		S.ReloadEnd = T + St.ReloadTime;
 		break;
@@ -694,6 +702,7 @@ void UArenaWeaponComponent::TickReload(FArenaSlot& S, const FArenaWeaponStats& S
 		{
 			S.bReloading = false;
 			S.Ammo = St.Mag;
+			DrogunzAudio::ReloadDone(this, S.Type);
 		}
 		if (St.Reload == EArenaReloadStyle::Magazine && !S.bReloading && S.Ammo <= 0)
 		{
@@ -704,9 +713,11 @@ void UArenaWeaponComponent::TickReload(FArenaSlot& S, const FArenaWeaponStats& S
 		if (S.bReloading && T >= S.ReloadEnd)
 		{
 			S.Ammo = FMath::Min(St.Mag, S.Ammo + 1);
+			DrogunzAudio::ReloadStep(this, S.Type);
 			if (S.Ammo >= St.Mag)
 			{
 				S.bReloading = false;
+				DrogunzAudio::ReloadDone(this, S.Type);
 			}
 			else
 			{
@@ -727,6 +738,7 @@ void UArenaWeaponComponent::TickReload(FArenaSlot& S, const FArenaWeaponStats& S
 			if (T >= S.ReloadEnd)
 			{
 				S.bReloading = false;
+				DrogunzAudio::ReloadDone(this, S.Type);
 				S.Heat = 0.f;
 				S.bOverheated = false;
 			}
@@ -802,6 +814,7 @@ void UArenaWeaponComponent::ConsumeAmmo(FArenaSlot& S, const FArenaWeaponStats& 
 		{
 			S.Heat = 100.f;
 			S.bOverheated = true;
+			DrogunzAudio::Play(this, TEXT("Weapons/Overheat"), 0.7f);
 			FlashMeter(S.Type == EArenaWeapon::Flamethrower ? TEXT("OUT OF FUEL") : TEXT("OVERHEATED"), FLinearColor(1.f, 0.25f, 0.1f));
 			if (S.Type == EArenaWeapon::Plasma)
 			{
@@ -824,6 +837,7 @@ void UArenaWeaponComponent::TickFiring(FArenaSlot& S, const FArenaWeaponStats& S
 	const float T = Now();
 	const bool bGiga = ProgressOf(S.Type).bGiga;
 	FeedbackTimer -= Dt;
+	if (S.Type == EArenaWeapon::Railgun && bCharging) DrogunzAudio::KeepLoop(this, S.Type);
 
 	switch (St.Mode)
 	{
@@ -1125,6 +1139,7 @@ void UArenaWeaponComponent::TickBeam(FArenaSlot& S, const FArenaWeaponStats& St,
 	const bool bGiga = ProgressOf(S.Type).bGiga;
 	const int32 NumBeams = FMath::Clamp((bGiga ? 3 : 1) + St.ExtraProjectiles, 1, 3);
 	UWorld* World = GetWorld();
+	if (bFiringNow) DrogunzAudio::KeepLoop(this, EArenaWeapon::Laser);
 	if (!bFiringNow)
 	{
 		BeamStart = -1.f;
@@ -1197,6 +1212,7 @@ void UArenaWeaponComponent::TickBeam(FArenaSlot& S, const FArenaWeaponStats& St,
 void UArenaWeaponComponent::FireCone(FArenaSlot& S, const FArenaWeaponStats& St)
 {
 	ConsumeAmmo(S, St, 1);
+	DrogunzAudio::KeepLoop(this, EArenaWeapon::Flamethrower);
 	FlameUntil = Now() + 0.2f;
 	const FVector Origin = MuzzleLocation();
 	const FVector Base = GetOwner()->GetActorLocation();
@@ -1455,6 +1471,7 @@ void UArenaWeaponComponent::DealHit(AActor* Target, float Damage, bool bCrit, EA
 	const FArenaWeaponStats St = StatsOf(Weapon);
 	const bool bGiga = ProgressOf(Weapon).bGiga;
 	const FVector Where = Target->GetActorLocation();
+	DrogunzAudio::Hit(this, Where, bCrit, Weapon);
 	// Mastery XP = damage that actually landed (no overkill), so explosives don't level instantly.
 	const float HPBefore = GetFloatProp(Target, TEXT("Health"), Damage);
 	const float MaxHP = FMath::Max(1.f, GetFloatProp(Target, TEXT("MaxHP"), HPBefore));
@@ -1566,6 +1583,7 @@ void UArenaWeaponComponent::Explode(const FVector& Center, float Radius, float D
 {
 	UWorld* World = GetWorld();
 	if (!World || Radius <= 0.f) return;
+	DrogunzAudio::Explosion(this, Center, Radius);
 	// Rocket capstone GRAVITY SHELL: pull enemies in first. Grenade capstone STICKY FIRE: blasts burn.
 	if (Weapon == EArenaWeapon::Rocket && IsMastered(Weapon) && BlastDepth == 0)
 	{
@@ -1778,6 +1796,7 @@ void UArenaWeaponComponent::FireFeedback(const FArenaWeaponStats& St, bool bAnim
 {
 	CallOwnerFunction(TEXT("MuzzleFlash"));
 	CallOwnerFunction(TEXT("AddShake"), St.Shake, true);
+	DrogunzAudio::Shot(this, Active().Type);
 	if (bAnim)
 	{
 		ShotFX(Active().Type, St.Color); // per-weapon muzzle effect and firing animation (replaces the BP FireFeel)
@@ -2178,6 +2197,7 @@ void UArenaWeaponComponent::BuildOffers()
 void UArenaWeaponComponent::OpenArmory()
 {
 	if (Armory || IsPlayerDead()) return;
+	DrogunzAudio::UI(this, TEXT("Card"), 0.7f);
 	APawn* Pawn = Cast<APawn>(GetOwner());
 	APlayerController* PC = Pawn ? Cast<APlayerController>(Pawn->GetController()) : nullptr;
 	if (!PC) return;
@@ -2216,6 +2236,8 @@ FString UArenaWeaponComponent::SlotLabel(int32 Slot) const
 void UArenaWeaponComponent::ChooseOffer(int32 OfferIndex, int32 ReplaceSlot)
 {
 	if (!Offers.IsValidIndex(OfferIndex)) { CloseArmory(); return; }
+	DrogunzAudio::UI(this, TEXT("Confirm"), 0.8f);
+	DrogunzAudio::Equip(this, Offers[OfferIndex].Type);
 	const FArenaArmoryOffer O = Offers[OfferIndex];
 	const FArenaWeaponDef& D = ArenaWeaponData::Get(O.Type);
 	FArenaWeaponProgress& P = ProgressOf(O.Type);
