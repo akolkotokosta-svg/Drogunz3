@@ -1,4 +1,5 @@
 #include "ArenaArmoryWidget.h"
+#include "UI/DrogunzStyle.h"
 #include "Weapons/ArenaWeaponComponent.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
@@ -27,7 +28,7 @@ UTextBlock* UArenaArmoryWidget::MakeText(const FString& Text, float Size, const 
 	Font.OutlineSettings.OutlineSize = 1;
 	Font.OutlineSettings.OutlineColor = FLinearColor(0.f, 0.f, 0.f, 0.8f);
 	T->SetFont(Font);
-	T->SetColorAndOpacity(FSlateColor(Color));
+	T->SetColorAndOpacity(FSlateColor(DrogunzStyle::Mono(Color)));
 	T->SetText(FText::FromString(Text));
 	T->SetAutoWrapText(bWrap);
 	return T;
@@ -36,7 +37,7 @@ UTextBlock* UArenaArmoryWidget::MakeText(const FString& Text, float Size, const 
 UButton* UArenaArmoryWidget::MakeCard(float Width, float Height, UVerticalBox*& OutContent)
 {
 	UButton* B = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass());
-	B->SetBackgroundColor(FLinearColor(0.06f, 0.06f, 0.08f, 0.96f));
+	B->SetBackgroundColor(DrogunzStyle::Mono(FLinearColor(0.06f, 0.06f, 0.08f, 0.96f)));
 	USizeBox* Box = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
 	Box->SetWidthOverride(Width);
 	Box->SetMinDesiredHeight(Height);
@@ -59,7 +60,7 @@ TSharedRef<SWidget> UArenaArmoryWidget::RebuildWidget()
 		WidgetTree->RootWidget = Root;
 
 		UBorder* Dim = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass());
-		Dim->SetBrushColor(FLinearColor(0.f, 0.f, 0.f, 0.8f));
+		Dim->SetBrushColor(DrogunzStyle::Mono(FLinearColor(0.f, 0.f, 0.f, 0.8f)));
 		Dim->SetHorizontalAlignment(HAlign_Center);
 		Dim->SetVerticalAlignment(VAlign_Center);
 		UCanvasPanelSlot* DS = Root->AddChildToCanvas(Dim);

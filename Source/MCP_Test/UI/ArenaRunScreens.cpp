@@ -1,4 +1,5 @@
 #include "UI/ArenaRunScreens.h"
+#include "UI/DrogunzStyle.h"
 #include "Weapons/ArenaWeaponComponent.h"
 #include "Weapons/ArenaWeaponData.h"
 #include "Weapons/ArenaWeaponVisuals.h"
@@ -6,6 +7,10 @@
 #include "Progression/ArenaProfileSave.h"
 
 #include "Components/Border.h"
+#include "Components/ProgressBar.h"
+#include "Blueprint/WidgetTree.h"
+#include "Containers/Ticker.h"
+#include "UObject/UObjectIterator.h"
 #include "Components/Button.h"
 #include "Components/Image.h"
 #include "Components/TextBlock.h"
@@ -43,8 +48,8 @@ namespace
 		return FString::Printf(TEXT("%d:%02d"), S / 60, S % 60);
 	}
 
-	const FLinearColor ActiveFrame(0.95f, 0.75f, 0.2f, 0.95f);
-	const FLinearColor IdleFrame(0.25f, 0.3f, 0.4f, 0.6f);
+	const FLinearColor ActiveFrame = DrogunzStyle::Mono(FLinearColor(0.95f, 0.75f, 0.2f, 0.95f));
+	const FLinearColor IdleFrame = DrogunzStyle::Mono(FLinearColor(0.25f, 0.3f, 0.4f, 0.6f));
 }
 
 // ============================================================================ Tab overlay
@@ -92,14 +97,14 @@ void UArenaRunOverlayWidget::FillWeapon(int32 SlotIndex, UTextBlock* Name, UText
 		SetText(Name, FString::Printf(TEXT("SLOT %d  -  EMPTY"), SlotIndex + 1));
 		SetText(Body, W ? W->DescribeSlotDetails(SlotIndex) : FString());
 		if (Icon) Icon->SetVisibility(ESlateVisibility::Collapsed);
-		if (Frame) Frame->SetBrushColor(IdleFrame);
+		if (Frame) Frame->SetBrushColor(DrogunzStyle::Mono(IdleFrame));
 		return;
 	}
 	const FArenaWeaponStats St = ArenaWeaponData::Compute(Type, FArenaWeaponProgress(), FArenaWeaponMods());
 	SetText(Name, FString::Printf(TEXT("%s%s"), *ArenaWeaponData::Get(Type).Name.ToUpper(), bActive ? TEXT("   [IN HAND]") : TEXT("")));
-	if (Name) Name->SetColorAndOpacity(FSlateColor(St.Color));
+	if (Name) Name->SetColorAndOpacity(FSlateColor(DrogunzStyle::Mono(St.Color)));
 	SetText(Body, W->DescribeSlotDetails(SlotIndex));
-	if (Frame) Frame->SetBrushColor(bActive ? ActiveFrame : IdleFrame);
+	if (Frame) Frame->SetBrushColor(DrogunzStyle::Mono(bActive ? ActiveFrame : IdleFrame));
 	if (Icon)
 	{
 		UTexture2D* Tex = nullptr;
@@ -183,7 +188,7 @@ void UArenaRunResultsWidget::NativeConstruct()
 		RecordsText->SetText(FText::FromString(R.NewRecords.Num() > 0
 			? TEXT("NEW RECORD: ") + FString::Join(R.NewRecords, TEXT(", "))
 			: FString::Printf(TEXT("Best: floor %d, room %d"), Best.BestFloor, Best.BestRooms)));
-		RecordsText->SetColorAndOpacity(FSlateColor(R.NewRecords.Num() > 0 ? FLinearColor(1.f, 0.8f, 0.2f) : FLinearColor(0.6f, 0.65f, 0.75f)));
+		RecordsText->SetColorAndOpacity(FSlateColor(DrogunzStyle::Mono(R.NewRecords.Num() > 0 ? FLinearColor(1.f, 0.8f, 0.2f) : FLinearColor(0.6f, 0.65f, 0.75f))));
 	}
 }
 
@@ -257,6 +262,14 @@ namespace
 			}
 		}));
 
+	FAutoConsoleCommand CmdHub(TEXT("Drogunz.ShowHub"), TEXT("Open the Endless hub, for testing."),
+		FConsoleCommandDelegate::CreateLambda([]()
+		{
+			APlayerController* PC = PieOrGamePlayer();
+			UClass* Cls = LoadClass<UUserWidget>(nullptr, TEXT("/Game/Arena/UI/Hub/WBP_EndlessHub.WBP_EndlessHub_C"));
+			if (UUserWidget* W = (PC && Cls) ? CreateWidget<UUserWidget>(PC, Cls) : nullptr) W->AddToViewport(10);
+		}));
+
 	FAutoConsoleCommand CmdResults(TEXT("Drogunz.ShowResults"), TEXT("End the run and show the results screen, for testing."),
 		FConsoleCommandDelegate::CreateLambda([]()
 		{
@@ -265,4 +278,72 @@ namespace
 				UArenaRunResultsWidget::ShowRunResults(PC, TEXT("YOU DIED"));
 			}
 		}));
+}
+
+// ============================================================================ monochrome UI enforcer
+// Blueprint widgets also set colours at runtime (upgrade-card rarity, HUD texts, boss bar). A few times a
+// second every visible game widget's colours go through DrogunzStyle::Mono(), so every screen stays
+// black and white with blood-red accents, whoever set the colour.
+namespace
+{
+	template <class T>
+	bool NearlySame(const T& A, const T& B) { return A.Equals(B, 0.003f); }
+
+	void MonoWidget(UWidget* Wd)
+	{
+		if (UTextBlock* T = Cast<UTextBlock>(Wd))
+		{
+			const FSlateColor C = T->GetColorAndOpacity();
+			if (C.IsColorSpecified())
+			{
+				const FLinearColor L = C.GetSpecifiedColor();
+				const FLinearColor M = DrogunzStyle::Mono(L);
+				if (!NearlySame(L, M)) T->SetColorAndOpacity(FSlateColor(M));
+			}
+		}
+		else if (UBorder* B = Cast<UBorder>(Wd))
+		{
+			const FLinearColor L = B->GetBrushColor();
+			const FLinearColor M = DrogunzStyle::Mono(L);
+			if (!NearlySame(L, M)) B->SetBrushColor(M);
+		}
+		else if (UButton* Bt = Cast<UButton>(Wd))
+		{
+			const FLinearColor L = Bt->GetBackgroundColor();
+			FLinearColor M = DrogunzStyle::Mono(L);
+			// Buttons are dark charcoal unless they are the near-white primary action (white labels stay readable).
+			if (M.R > 0.25f && M.R < 0.85f) M = FLinearColor(0.2f, 0.2f, 0.2f, M.A);
+			if (!NearlySame(L, M)) Bt->SetBackgroundColor(M);
+		}
+		else if (UProgressBar* P = Cast<UProgressBar>(Wd))
+		{
+			const FLinearColor L = P->GetFillColorAndOpacity();
+			const FLinearColor M = DrogunzStyle::Mono(L);
+			if (!NearlySame(L, M)) P->SetFillColorAndOpacity(M);
+		}
+		else if (UImage* I = Cast<UImage>(Wd))
+		{
+			const FLinearColor L = I->GetColorAndOpacity();
+			const FLinearColor M = DrogunzStyle::Mono(L);
+			if (!NearlySame(L, M)) I->SetColorAndOpacity(M);
+		}
+	}
+
+	bool MonoTick(float)
+	{
+		for (TObjectIterator<UUserWidget> It; It; ++It)
+		{
+			UUserWidget* W = *It;
+			if (!IsValid(W) || !W->WidgetTree || W->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject)) continue;
+			const UWorld* World = W->GetWorld();
+			if (!World || !World->IsGameWorld() || !W->GetCachedWidget().IsValid()) continue; // built on screen (nested cards too)
+			W->WidgetTree->ForEachWidget([](UWidget* Child) { MonoWidget(Child); });
+		}
+		return true;
+	}
+
+	struct FMonoUIEnforcer
+	{
+		FMonoUIEnforcer() { FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&MonoTick), 0.2f); }
+	} GMonoUIEnforcer;
 }

@@ -1,4 +1,5 @@
 #include "ArenaEnemyBarsWidget.h"
+#include "UI/DrogunzStyle.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/ProgressBar.h"
@@ -59,7 +60,7 @@ namespace
 	void Box(FSlateWindowElementList& Out, int32 Layer, const FGeometry& G, const FVector2D& Pos, const FVector2D& Size, const FLinearColor& Color)
 	{
 		if (Size.X <= 0.f || Size.Y <= 0.f) return;
-		FSlateDrawElement::MakeBox(Out, Layer, G.ToPaintGeometry(Size, FSlateLayoutTransform(Pos)), White(), ESlateDrawEffect::None, Color);
+		FSlateDrawElement::MakeBox(Out, Layer, G.ToPaintGeometry(Size, FSlateLayoutTransform(Pos)), White(), ESlateDrawEffect::None, DrogunzStyle::Mono(Color));
 	}
 }
 
@@ -220,7 +221,7 @@ int32 UArenaEnemyBarsWidget::NativePaint(const FPaintArgs& Args, const FGeometry
 	int32 Layer = Super::NativePaint(Args, G, MyCullingRect, Out, LayerId, InWidgetStyle, bParentEnabled) + 1;
 
 	const float H = 7.f;
-	const FLinearColor Gold(1.f, 0.78f, 0.2f);
+	const FLinearColor Gold = DrogunzStyle::Mono(FLinearColor(1.f, 0.78f, 0.2f));
 	const FSlateFontInfo TagFont = FCoreStyle::GetDefaultFontStyle("Bold", 7);
 
 	for (const FDrawBar& B : DrawList)

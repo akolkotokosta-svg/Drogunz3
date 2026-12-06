@@ -1,4 +1,5 @@
 #include "ArenaHubWidgets.h"
+#include "UI/DrogunzStyle.h"
 #include "Progression/ArenaProgressionSubsystem.h"
 #include "Weapons/ArenaWeaponData.h"
 #include "MCP_Test.h"
@@ -16,12 +17,12 @@
 
 namespace
 {
-	const FLinearColor Gold(1.f, 0.78f, 0.2f);
-	const FLinearColor ShardBlue(0.45f, 0.8f, 1.f);
-	const FLinearColor Muted(0.55f, 0.55f, 0.6f);
-	const FLinearColor Good(0.45f, 1.f, 0.55f);
-	const FLinearColor Bad(1.f, 0.4f, 0.3f);
-	const FLinearColor Body(0.85f, 0.85f, 0.88f);
+	const FLinearColor Gold = DrogunzStyle::Mono(FLinearColor(1.f, 0.78f, 0.2f));
+	const FLinearColor ShardBlue = DrogunzStyle::Mono(FLinearColor(0.45f, 0.8f, 1.f));
+	const FLinearColor Muted = DrogunzStyle::Mono(FLinearColor(0.55f, 0.55f, 0.6f));
+	const FLinearColor Good = DrogunzStyle::Mono(FLinearColor(0.45f, 1.f, 0.55f));
+	const FLinearColor Bad = DrogunzStyle::Mono(FLinearColor(1.f, 0.4f, 0.3f));
+	const FLinearColor Body = DrogunzStyle::Mono(FLinearColor(0.85f, 0.85f, 0.88f));
 
 	FString FormatTime(float Seconds)
 	{
@@ -52,12 +53,12 @@ void UArenaWeaponCardWidget::Refresh()
 	if (!H) return;
 	const FArenaHubCardData D = H->GetCardData(Kind, Index);
 	NameText->SetText(FText::FromString(D.Title));
-	NameText->SetColorAndOpacity(FSlateColor(D.TitleColor));
+	NameText->SetColorAndOpacity(FSlateColor(DrogunzStyle::Mono(D.TitleColor)));
 	InfoText->SetText(FText::FromString(D.Info));
-	InfoText->SetColorAndOpacity(FSlateColor(D.Opacity < 1.f ? Muted : Body));
+	InfoText->SetColorAndOpacity(FSlateColor(DrogunzStyle::Mono(D.Opacity < 1.f ? Muted : Body)));
 	StatusText->SetText(FText::FromString(D.Status));
-	StatusText->SetColorAndOpacity(FSlateColor(D.StatusColor));
-	if (Frame) Frame->SetBrushColor(D.FrameColor);
+	StatusText->SetColorAndOpacity(FSlateColor(DrogunzStyle::Mono(D.StatusColor)));
+	if (Frame) Frame->SetBrushColor(DrogunzStyle::Mono(D.FrameColor));
 	if (ActionButton)
 	{
 		ActionButton->SetVisibility(D.Action.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
@@ -143,8 +144,8 @@ FArenaHubCardData UArenaHubWidget::GetCardData(EArenaHubCardKind Kind, int32 Ind
 	UArenaProgressionSubsystem* P = Progression();
 	if (!P) return D;
 	const int32 Shards = P->GetShards();
-	const FLinearColor ShopFrame(0.15f, 0.22f, 0.3f);
-	const FLinearColor OwnedFrame(0.2f, 0.35f, 0.25f);
+	const FLinearColor ShopFrame = DrogunzStyle::Mono(FLinearColor(0.15f, 0.22f, 0.3f));
+	const FLinearColor OwnedFrame = DrogunzStyle::Mono(FLinearColor(0.2f, 0.35f, 0.25f));
 
 	if (Kind == EArenaHubCardKind::Weapon)
 	{
@@ -277,17 +278,19 @@ void UArenaHubWidget::ShowPage(int32 Index)
 {
 	// Pages children: 0 Armory, 1 History, 2 Upgrades, 3 Shop.
 	Pages->SetActiveWidgetIndex(Index);
-	const FLinearColor Off(0.2f, 0.2f, 0.24f);
-	ArmoryTab->SetBackgroundColor(Index == 0 ? Gold : Off);
-	HistoryTab->SetBackgroundColor(Index == 1 ? Gold : Off);
-	UpgradesTab->SetBackgroundColor(Index == 2 ? Gold : Off);
-	ShopTab->SetBackgroundColor(Index == 3 ? Gold : Off);
+	// Minimal monochrome tabs: the open one is a lighter grey (white labels stay readable).
+	const FLinearColor Off(0.05f, 0.05f, 0.05f);
+	const FLinearColor On(0.25f, 0.25f, 0.25f);
+	ArmoryTab->SetBackgroundColor(Index == 0 ? On : Off);
+	HistoryTab->SetBackgroundColor(Index == 1 ? On : Off);
+	UpgradesTab->SetBackgroundColor(Index == 2 ? On : Off);
+	ShopTab->SetBackgroundColor(Index == 3 ? On : Off);
 }
 
 void UArenaHubWidget::Message(const FString& Text, const FLinearColor& Color)
 {
 	MessageText->SetText(FText::FromString(Text));
-	MessageText->SetColorAndOpacity(FSlateColor(Color));
+	MessageText->SetColorAndOpacity(FSlateColor(DrogunzStyle::Mono(Color)));
 	MessageTime = 3.f;
 }
 

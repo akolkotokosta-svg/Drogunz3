@@ -1,4 +1,5 @@
 #include "ArenaWeaponHUD.h"
+#include "UI/DrogunzStyle.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
@@ -18,7 +19,7 @@ UTextBlock* UArenaWeaponHUD::MakeText(float Size, const FLinearColor& Color)
 	Font.OutlineSettings.OutlineSize = 2;
 	Font.OutlineSettings.OutlineColor = FLinearColor(0.f, 0.f, 0.f, 0.9f);
 	T->SetFont(Font);
-	T->SetColorAndOpacity(FSlateColor(Color));
+	T->SetColorAndOpacity(FSlateColor(DrogunzStyle::Mono(Color)));
 	return T;
 }
 
@@ -58,7 +59,7 @@ TSharedRef<SWidget> UArenaWeaponHUD::RebuildWidget()
 		XPBox->SetWidthOverride(320.f);
 		XPBox->SetHeightOverride(4.f);
 		XPBar = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass());
-		XPBar->SetFillColorAndOpacity(FLinearColor(1.f, 0.8f, 0.2f));
+		XPBar->SetFillColorAndOpacity(DrogunzStyle::Mono(FLinearColor(1.f, 0.8f, 0.2f)));
 		XPBox->AddChild(XPBar);
 		Panel->AddChildToVerticalBox(XPBox)->SetPadding(FMargin(0, 3, 0, 6));
 
@@ -100,15 +101,15 @@ void UArenaWeaponHUD::Refresh(const UArenaWeaponComponent::FHudState& S)
 {
 	if (!NameText) return;
 	NameText->SetText(FText::FromString(S.Name));
-	NameText->SetColorAndOpacity(FSlateColor(S.Color));
+	NameText->SetColorAndOpacity(FSlateColor(DrogunzStyle::Mono(S.Color)));
 	LevelText->SetText(FText::FromString(FString::Printf(TEXT("   LV %d"), S.Level)));
 	GigaText->SetText(FText::FromString(S.bGiga ? TEXT("  GIGA") : TEXT("")));
 	VariantText->SetText(FText::FromString(S.Variant));
-	VariantText->SetColorAndOpacity(FSlateColor(S.VariantColor));
+	VariantText->SetColorAndOpacity(FSlateColor(DrogunzStyle::Mono(S.VariantColor)));
 	XPBar->SetPercent(S.LevelProgress);
 	AmmoText->SetText(FText::FromString(S.AmmoText));
 	Bar->SetPercent(S.Bar);
-	Bar->SetFillColorAndOpacity(S.BarColor);
+	Bar->SetFillColorAndOpacity(DrogunzStyle::Mono(S.BarColor));
 	BarLabel->SetText(FText::FromString(S.BarLabel));
 	OtherText->SetText(FText::FromString(S.OtherSlot));
 	PromptText->SetText(FText::FromString(S.Prompt));
@@ -125,7 +126,7 @@ void UArenaWeaponHUD::ShowToast(const FString& Text, const FLinearColor& Color)
 		ToastTimes[i] = ToastTimes[i - 1];
 	}
 	ToastTexts[0]->SetText(FText::FromString(Text));
-	ToastTexts[0]->SetColorAndOpacity(FSlateColor(Color));
+	ToastTexts[0]->SetColorAndOpacity(FSlateColor(DrogunzStyle::Mono(Color)));
 	ToastTimes[0] = 2.8f;
 }
 
