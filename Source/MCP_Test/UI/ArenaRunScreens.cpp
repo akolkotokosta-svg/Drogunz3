@@ -262,12 +262,21 @@ namespace
 			}
 		}));
 
-	FAutoConsoleCommand CmdHub(TEXT("Drogunz.ShowHub"), TEXT("Open the Endless hub, for testing."),
-		FConsoleCommandDelegate::CreateLambda([]()
+	FAutoConsoleCommand CmdHub(TEXT("Drogunz.ShowHub"), TEXT("Drogunz.ShowHub [armory|upgrades|shop|history]: open the Endless hub, for testing."),
+		FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 		{
 			APlayerController* PC = PieOrGamePlayer();
 			UClass* Cls = LoadClass<UUserWidget>(nullptr, TEXT("/Game/Arena/UI/Hub/WBP_EndlessHub.WBP_EndlessHub_C"));
-			if (UUserWidget* W = (PC && Cls) ? CreateWidget<UUserWidget>(PC, Cls) : nullptr) W->AddToViewport(10);
+			UUserWidget* W = (PC && Cls) ? CreateWidget<UUserWidget>(PC, Cls) : nullptr;
+			if (!W) return;
+			W->AddToViewport(10);
+			if (Args.Num() > 0)
+			{
+				const FString A = Args[0].ToLower();
+				const TCHAR* Fn = A.StartsWith(TEXT("shop")) ? TEXT("OnShopTab") : A.StartsWith(TEXT("up")) ? TEXT("OnUpgradesTab")
+					: A.StartsWith(TEXT("hist")) ? TEXT("OnHistoryTab") : TEXT("OnArmoryTab");
+				if (UFunction* F = W->FindFunction(Fn)) W->ProcessEvent(F, nullptr);
+			}
 		}));
 
 	FAutoConsoleCommand CmdResults(TEXT("Drogunz.ShowResults"), TEXT("End the run and show the results screen, for testing."),

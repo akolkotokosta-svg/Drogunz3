@@ -84,6 +84,14 @@ struct FArenaWeaponMods
 	float KillBlastFraction = 0.f; // kills explode for this share of the hit
 	float FrostTime = 0.f;        // seconds of slow per hit
 	float MoveMultAdd = 0.f;      // less movement penalty while firing
+	// Mastery mechanics (LV 7 / 9, Shard Shop, perks)
+	float ExecuteFraction = 0.f;  // enemies under this share of max HP die on hit
+	float MomentumDmg = 0.f;      // up to this much extra damage while moving at full speed
+	float AdrenalineRate = 0.f;   // this much faster fire below 40 % HP
+	int32 EchoEvery = 0;          // every Nth shot fires a free extra shot (0 = off)
+	float OpenerBonus = 0.f;      // extra damage against unhurt enemies
+	int32 ChainOnCrit = 0;        // crits arc to this many enemies for 60 % damage
+	float KillHeal = 0.f;         // HP per kill
 
 	void Combine(const FArenaWeaponMods& O)
 	{
@@ -111,6 +119,13 @@ struct FArenaWeaponMods
 		KillBlastFraction += O.KillBlastFraction;
 		FrostTime = FMath::Max(FrostTime, O.FrostTime);
 		MoveMultAdd += O.MoveMultAdd;
+		ExecuteFraction = FMath::Max(ExecuteFraction, O.ExecuteFraction);
+		MomentumDmg += O.MomentumDmg;
+		AdrenalineRate += O.AdrenalineRate;
+		if (O.EchoEvery > 0) EchoEvery = EchoEvery > 0 ? FMath::Min(EchoEvery, O.EchoEvery) : O.EchoEvery;
+		OpenerBonus += O.OpenerBonus;
+		ChainOnCrit += O.ChainOnCrit;
+		KillHeal += O.KillHeal;
 	}
 };
 
@@ -151,6 +166,13 @@ struct FArenaWeaponStats
 	float Lifesteal = 0.f;
 	float KillBlastFraction = 0.f;
 	float FrostTime = 0.f;
+	float ExecuteFraction = 0.f;
+	float MomentumDmg = 0.f;
+	float AdrenalineRate = 0.f;
+	int32 EchoEvery = 0;
+	float OpenerBonus = 0.f;
+	int32 ChainOnCrit = 0;
+	float KillHeal = 0.f;
 };
 
 /** Per weapon, kept for the whole run even after the weapon is dropped. */
@@ -158,7 +180,8 @@ struct FArenaWeaponProgress
 {
 	int32 Level = 0;   // mastery level 0..5
 	float XP = 0.f;    // damage dealt with this weapon
-	bool bGiga = false;
+	bool bGiga = false;   // Giga tier >= 1 (kept for the tier-I behaviour checks)
+	int32 GigaTier = 0;   // 0 none, 1 GIGA, 2 OVERDRIVE, 3 APEX
 	int32 Variant = 0;
 	bool bEverOwned = false;
 };
@@ -184,4 +207,17 @@ struct FArenaSlot
 	int32 ShotCounter = 0;
 	int32 Combo = 0;           // gloves
 	float LastComboTime = -100.f;
+};
+
+/** Run-wide modifiers from Shard Shop boosts and permanent perks (set by the progression subsystem). */
+struct FArenaRunMods
+{
+	float XPMult = 1.f;           // MASTERY TOME
+	float MagMult = 1.f;          // DEEP POCKETS
+	float CritAdd = 0.f;          // KEEN EYE
+	float KillHeal = 0.f;         // BLOOD PACT
+	float ExecuteFraction = 0.f;  // EXECUTIONER
+	int32 ExtraArmoryCards = 0;   // ARMORY PLUS / ARMORY EXPANSION
+	int32 GigaLevelOffset = 0;    // GIGA INSIGHT (-1)
+	int32 StartMastery = 0;       // MASTERY MEMORY: weapons start at this mastery level
 };

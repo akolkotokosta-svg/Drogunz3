@@ -102,8 +102,8 @@ void UArenaWeaponHUD::Refresh(const UArenaWeaponComponent::FHudState& S)
 	if (!NameText) return;
 	NameText->SetText(FText::FromString(S.Name));
 	NameText->SetColorAndOpacity(FSlateColor(DrogunzStyle::Mono(S.Color)));
-	LevelText->SetText(FText::FromString(FString::Printf(TEXT("   LV %d"), S.Level)));
-	GigaText->SetText(FText::FromString(S.bGiga ? TEXT("  GIGA") : TEXT("")));
+	LevelText->SetText(FText::FromString(S.Level >= 10 ? FString(TEXT("   MASTERED")) : FString::Printf(TEXT("   LV %d"), S.Level)));
+	GigaText->SetText(FText::FromString(S.GigaTier >= 3 ? TEXT("  GIGA III") : (S.GigaTier == 2 ? TEXT("  GIGA II") : (S.GigaTier == 1 ? TEXT("  GIGA") : TEXT("")))));
 	VariantText->SetText(FText::FromString(S.Variant));
 	VariantText->SetColorAndOpacity(FSlateColor(DrogunzStyle::Mono(S.VariantColor)));
 	XPBar->SetPercent(S.LevelProgress);

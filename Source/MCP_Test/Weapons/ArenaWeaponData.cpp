@@ -1,5 +1,7 @@
 #include "ArenaWeaponData.h"
 
+namespace ArenaWeaponData { void ExtendMastery(TArray<FArenaWeaponDef>& T); }
+
 namespace
 {
 	/** Small builder so the table below stays readable. */
@@ -402,6 +404,7 @@ namespace
 				Step(TEXT("+30% damage"), FM().Dmg(1.3f)) };
 			D.GigaMods = FM().Charge(0.5f);
 		}
+		ArenaWeaponData::ExtendMastery(T); // LV 6-10, capstones, giga tiers (ArenaWeaponMastery.cpp)
 		return T;
 	}
 
@@ -466,8 +469,18 @@ namespace ArenaWeaponData
 
 	float XPForLevel(int32 Level)
 	{
-		static const float Table[] = { 0.f, 800.f, 2400.f, 5000.f, 9000.f, 15000.f };
+		static const float Table[] = { 0.f, 800.f, 2400.f, 5000.f, 9000.f, 15000.f, 23000.f, 33000.f, 46000.f, 62000.f, 82000.f };
 		return Table[FMath::Clamp(Level, 0, MaxLevel)];
+	}
+
+	int32 GigaLevelFor(int32 Tier)
+	{
+		return Tier <= 1 ? 3 : (Tier == 2 ? 6 : 9);
+	}
+
+	FString GigaTierName(int32 Tier)
+	{
+		return Tier <= 1 ? TEXT("GIGA") : (Tier == 2 ? TEXT("GIGA II  OVERDRIVE") : TEXT("GIGA III  APEX"));
 	}
 
 	FArenaWeaponStats Compute(EArenaWeapon Type, const FArenaWeaponProgress& Progress, const FArenaWeaponMods& Global)
@@ -484,9 +497,13 @@ namespace ArenaWeaponData
 		{
 			M.Combine(Variants()[Progress.Variant].Mods);
 		}
-		if (Progress.bGiga)
+		if (Progress.bGiga || Progress.GigaTier > 0)
 		{
 			M.Combine(D.GigaMods);
+		}
+		for (int32 t = 2; t <= FMath::Min(Progress.GigaTier, MaxGigaTier); ++t)
+		{
+			M.Combine(D.GigaTierMods[t - 2]);
 		}
 		M.Combine(Global);
 
@@ -516,6 +533,13 @@ namespace ArenaWeaponData
 		S.Lifesteal += M.Lifesteal;
 		S.KillBlastFraction += M.KillBlastFraction;
 		S.FrostTime = FMath::Max(S.FrostTime, M.FrostTime);
+		S.ExecuteFraction = FMath::Max(S.ExecuteFraction, M.ExecuteFraction);
+		S.MomentumDmg += M.MomentumDmg;
+		S.AdrenalineRate += M.AdrenalineRate;
+		S.EchoEvery = M.EchoEvery;
+		S.OpenerBonus += M.OpenerBonus;
+		S.ChainOnCrit += M.ChainOnCrit;
+		S.KillHeal += M.KillHeal;
 
 		// Extra projectiles: shotguns get 2 pellets each instead of a fan.
 		if (S.Pellets > 1)

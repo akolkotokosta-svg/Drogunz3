@@ -125,6 +125,15 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Drogunz|Upgrades")
 	bool TryBuyBoost(EArenaBoost Boost);
 
+	// ---- Permanent perks (Shard Shop, 2026-12-06) ----
+	UFUNCTION(BlueprintPure, Category = "Drogunz|Upgrades")
+	TArray<FArenaPerkInfo> GetPerks() const;
+
+	UFUNCTION(BlueprintCallable, Category = "Drogunz|Upgrades")
+	bool TryBuyPerk(EArenaPerk Perk);
+
+	bool HasPerk(EArenaPerk Perk) const;
+
 	// Debug
 	// ---- Stage 5: Tab overlay and results screen ----
 	/** Floor, room, wave, time, kills and shards of the run in progress. */
@@ -174,6 +183,9 @@ private:
 	static constexpr int32 MaxGrowthSteps = 5;
 	struct FBoostDef { FString Name; FString Desc; int32 Cost; };
 	static const TArray<FBoostDef>& BoostDefs();
+	static const TArray<FBoostDef>& PerkDefs();
+	/** Boosts and perks for the weapon component (run start). */
+	void ApplyRunMods(APawn* Pawn);
 
 	void EnsureUpgradeData();
 	float UpgradeValue(EArenaStartUpgrade U, int32 Steps) const;
@@ -186,6 +198,7 @@ private:
 	int32 RunGrowthSteps = 0;
 	bool RunBoosts[(int32)EArenaBoost::Count] = {};
 	bool bReviveUsed = false;
+	bool bSecondWindUsed = false;
 	bool bUpgradesApplied = false;
 
 	void LoadProfile();

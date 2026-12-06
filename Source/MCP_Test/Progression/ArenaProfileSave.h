@@ -81,4 +81,7 @@ public:
 	UPROPERTY(SaveGame) TArray<int32> UpgradeLevels;
 	UPROPERTY(SaveGame) TArray<int32> EquippedUpgrades;
 	UPROPERTY(SaveGame) TArray<int32> BoostsReady;
+
+	/** Permanent Shard Shop perks owned (EArenaPerk indices, 2026-12-06). */
+	UPROPERTY(BlueprintReadOnly, SaveGame) TArray<int32> PerksOwned;
 };

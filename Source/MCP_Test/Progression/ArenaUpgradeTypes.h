@@ -24,6 +24,31 @@ enum class EArenaBoost : uint8
 	Veteran,
 	ArmoryReroll,
 	ShardRush,
+	// 2026-12-06 Shard Shop expansion
+	SecondWind,
+	GigaStart,
+	ArmoryPlus,
+	MasteryTome,
+	IronSkin,
+	Overclock,
+	Executioner,
+	BossBounty,
+	StarterPack,
+	LuckyVariant,
+	Count UMETA(Hidden)
+};
+
+/** Permanent Shard Shop perks: bought once, always on in Endless. */
+UENUM(BlueprintType)
+enum class EArenaPerk : uint8
+{
+	ArmoryExpansion,
+	MasteryMemory,
+	GigaInsight,
+	DeepPockets,
+	BloodPact,
+	Scavenger,
+	KeenEye,
 	Count UMETA(Hidden)
 };
 
@@ -57,4 +82,17 @@ struct FArenaBoostInfo
 	UPROPERTY(BlueprintReadOnly) int32 Cost = 0;
 	/** Bought and waiting for the next Endless run. */
 	UPROPERTY(BlueprintReadOnly) bool bReady = false;
+};
+
+/** A permanent perk as the Shard Shop shows it. */
+USTRUCT(BlueprintType)
+struct FArenaPerkInfo
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly) EArenaPerk Perk = EArenaPerk::ArmoryExpansion;
+	UPROPERTY(BlueprintReadOnly) FString Name;
+	UPROPERTY(BlueprintReadOnly) FString Description;
+	UPROPERTY(BlueprintReadOnly) int32 Cost = 0;
+	UPROPERTY(BlueprintReadOnly) bool bOwned = false;
 };

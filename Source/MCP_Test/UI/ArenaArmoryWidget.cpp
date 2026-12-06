@@ -104,11 +104,12 @@ void UArenaArmoryWidget::ShowOffers()
 	Footer->SetText(FText::FromString(TEXT("You carry 2 weapons. A dropped weapon keeps its mastery and giga if you find it again.")));
 
 	const TArray<FArenaArmoryOffer>& Offers = W->GetOffers();
-	for (int32 i = 0; i < Offers.Num() && i < 4; ++i)
+	const int32 Shown = FMath::Min(Offers.Num(), 5); // ARMORY PLUS / EXPANSION can make it 5
+	for (int32 i = 0; i < Shown; ++i)
 	{
 		const FArenaArmoryOffer& O = Offers[i];
 		UVerticalBox* C = nullptr;
-		UButton* B = MakeCard(280.f, 420.f, C);
+		UButton* B = MakeCard(Shown > 4 ? 250.f : 280.f, 420.f, C);
 		C->AddChildToVerticalBox(MakeText(O.Status, 12.f, O.AccentColor));
 		C->AddChildToVerticalBox(MakeText(O.Title, 24.f, O.Color, true))->SetPadding(FMargin(0, 6, 0, 2));
 		C->AddChildToVerticalBox(MakeText(O.Subtitle, 13.f, O.AccentColor, true))->SetPadding(FMargin(0, 0, 0, 12));
@@ -120,7 +121,8 @@ void UArenaArmoryWidget::ShowOffers()
 		case 0: B->OnClicked.AddDynamic(this, &UArenaArmoryWidget::OnCard0); break;
 		case 1: B->OnClicked.AddDynamic(this, &UArenaArmoryWidget::OnCard1); break;
 		case 2: B->OnClicked.AddDynamic(this, &UArenaArmoryWidget::OnCard2); break;
-		default: B->OnClicked.AddDynamic(this, &UArenaArmoryWidget::OnCard3); break;
+		case 3: B->OnClicked.AddDynamic(this, &UArenaArmoryWidget::OnCard3); break;
+		default: B->OnClicked.AddDynamic(this, &UArenaArmoryWidget::OnCard4); break;
 		}
 		Row->AddChildToHorizontalBox(B)->SetPadding(FMargin(10.f, 0.f));
 		if (!FirstButton) FirstButton = B;
@@ -172,6 +174,7 @@ void UArenaArmoryWidget::OnCard0() { Pick(0); }
 void UArenaArmoryWidget::OnCard1() { Pick(1); }
 void UArenaArmoryWidget::OnCard2() { Pick(2); }
 void UArenaArmoryWidget::OnCard3() { Pick(3); }
+void UArenaArmoryWidget::OnCard4() { Pick(4); }
 void UArenaArmoryWidget::OnSlot0() { Pick(10); }
 void UArenaArmoryWidget::OnSlot1() { Pick(11); }
 void UArenaArmoryWidget::OnBack() { Pick(20); }
@@ -239,6 +242,7 @@ FReply UArenaArmoryWidget::NativeOnKeyDown(const FGeometry& InGeometry, const FK
 	else if (Key == EKeys::Two || Key == EKeys::NumPadTwo) Index = 1;
 	else if (Key == EKeys::Three || Key == EKeys::NumPadThree) Index = 2;
 	else if (Key == EKeys::Four || Key == EKeys::NumPadFour) Index = 3;
+	else if (Key == EKeys::Five || Key == EKeys::NumPadFive) Index = 4;
 	if (Index >= 0)
 	{
 		if (ChosenOffer >= 0)

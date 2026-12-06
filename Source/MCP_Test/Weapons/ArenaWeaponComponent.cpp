@@ -209,6 +209,11 @@ FArenaWeaponMods UArenaWeaponComponent::GlobalMods() const
 	M.IntervalMult = FMath::Clamp(GetFloatProp(O, TEXT("FireInterval"), 0.15f) / 0.15f, 0.5f, 3.f); // fire rate capped at 2x
 	M.ProjectilesAdd = FMath::Max(0, FMath::RoundToInt(GetFloatProp(O, TEXT("ProjectileCount"), 1.f)) - 1);
 	M.BouncesAdd = FMath::Max(0, FMath::RoundToInt(GetFloatProp(O, TEXT("BulletBounces"), 0.f)));
+	// Shard Shop boosts and permanent perks (2026-12-06)
+	M.MagMult *= RunMods.MagMult;
+	M.CritChanceAdd += RunMods.CritAdd;
+	M.KillHeal += RunMods.KillHeal;
+	M.ExecuteFraction = FMath::Max(M.ExecuteFraction, RunMods.ExecuteFraction);
 	return M;
 }
 
@@ -216,7 +221,75 @@ FArenaWeaponStats UArenaWeaponComponent::StatsOf(EArenaWeapon Type) const
 {
 	FArenaWeaponStats S = ArenaWeaponData::Compute(Type, ProgressOf(Type), GlobalMods());
 	S.FanAngle = GetFloatProp(GetOwner(), TEXT("SpreadAngle"), 10.f);
+
+	// TWIN GIGA: both carried weapons giga -> +15 % damage; both at APEX -> kills explode.
+	if (Slots[0].bValid && Slots[1].bValid && (Slots[0].Type == Type || Slots[1].Type == Type))
+	{
+		const int32 TA = GigaTierOf(Slots[0].Type);
+		const int32 TB = GigaTierOf(Slots[1].Type);
+		if (TA > 0 && TB > 0) S.Damage *= 1.15f;
+		if (TA >= 3 && TB >= 3) S.KillBlastFraction += 0.3f;
+	}
+	const ACharacter* Char = Cast<ACharacter>(GetOwner());
+	// MOMENTUM: more damage while moving fast.
+	if (S.MomentumDmg > 0.f && Char && Char->GetCharacterMovement())
+	{
+		const float Max = FMath::Max(1.f, Char->GetCharacterMovement()->MaxWalkSpeed);
+		S.Damage *= 1.f + S.MomentumDmg * FMath::Clamp(Char->GetVelocity().Size2D() / Max, 0.f, 1.f);
+	}
+	// ADRENALINE: faster fire below 40 % HP.
+	if (S.AdrenalineRate > 0.f)
+	{
+		const float HP = GetFloatProp(GetOwner(), TEXT("Health"), 100.f);
+		const float MaxHP = FMath::Max(1.f, GetFloatProp(GetOwner(), TEXT("MaxHealth"), 100.f));
+		if (HP / MaxHP < 0.4f) S.Interval /= 1.f + S.AdrenalineRate;
+	}
+	// SMG capstone LEAD STORM
+	if (Type == EArenaWeapon::SMG && Now() < FrenzyUntil) S.Interval *= 0.67f;
 	return S;
+}
+
+int32 UArenaWeaponComponent::GigaTierOf(EArenaWeapon Type) const
+{
+	const FArenaWeaponProgress& P = ProgressOf(Type);
+	return FMath::Max(P.GigaTier, P.bGiga ? 1 : 0);
+}
+
+bool UArenaWeaponComponent::IsMastered(EArenaWeapon Type) const
+{
+	return ProgressOf(Type).Level >= ArenaWeaponData::MaxLevel;
+}
+
+int32 UArenaWeaponComponent::GigaRequirement(int32 Tier) const
+{
+	return FMath::Max(1, ArenaWeaponData::GigaLevelFor(Tier) + RunMods.GigaLevelOffset);
+}
+
+void UArenaWeaponComponent::SetRunMods(const FArenaRunMods& Mods)
+{
+	RunMods = Mods;
+	// MASTERY MEMORY: weapons already in hand start at the perk's mastery level too.
+	for (const FArenaSlot& S : Slots)
+	{
+		if (!S.bValid) continue;
+		FArenaWeaponProgress& P = ProgressOf(S.Type);
+		if (P.Level < RunMods.StartMastery)
+		{
+			P.Level = RunMods.StartMastery;
+			P.XP = FMath::Max(P.XP, ArenaWeaponData::XPForLevel(P.Level));
+		}
+	}
+}
+
+void UArenaWeaponComponent::GrantGigaStart()
+{
+	FArenaWeaponProgress& P = ProgressOf(Active().Type);
+	P.Level = FMath::Max(P.Level, 3);
+	P.XP = FMath::Max(P.XP, ArenaWeaponData::XPForLevel(P.Level));
+	P.GigaTier = FMath::Max(P.GigaTier, 1);
+	P.bGiga = true;
+	ResetSlotState(Active(), true);
+	Toast(FString::Printf(TEXT("GIGA START: %s"), *ArenaWeaponData::Get(Active().Type).GigaName), GigaPink);
 }
 
 EArenaWeapon UArenaWeaponComponent::GetActiveWeapon() const
@@ -247,6 +320,11 @@ void UArenaWeaponComponent::EquipSlot(int32 Slot, EArenaWeapon Type, int32 Varia
 	FArenaWeaponProgress& P = ProgressOf(Type);
 	P.bEverOwned = true;
 	P.Variant = Variant;
+	if (P.Level < RunMods.StartMastery) // MASTERY MEMORY perk
+	{
+		P.Level = RunMods.StartMastery;
+		P.XP = FMath::Max(P.XP, ArenaWeaponData::XPForLevel(P.Level));
+	}
 	FArenaSlot& S = Slots[Slot];
 	S.bValid = true;
 	S.Type = Type;
@@ -831,6 +909,26 @@ void UArenaWeaponComponent::FireProjectileWeapon(FArenaSlot& S, const FArenaWeap
 	const bool bLastRound = Type == EArenaWeapon::Revolver && S.Ammo == 1;
 	ConsumeAmmo(S, St, Shells);
 	++S.ShotCounter;
+	const int32 Tier = GigaTierOf(Type);
+	const bool bMastered = IsMastered(Type);
+	// Capstones: Pistol QUICKDRAW (every 10th) and AR OVERWATCH (every 5th): a crit that pierces 2.
+	const bool bForcedCrit = bMastered && ((Type == EArenaWeapon::Pistol && S.ShotCounter % 10 == 0)
+		|| (Type == EArenaWeapon::AssaultRifle && S.ShotCounter % 5 == 0));
+	const int32 CapPierce = bForcedCrit ? 2 : 0;
+	// Revolver capstone FAN THE HAMMER: an emptied cylinder reloads instantly (every 3 s).
+	if (Type == EArenaWeapon::Revolver && bMastered && S.Ammo <= 0 && Now() >= FanReadyAt)
+	{
+		S.Ammo = St.Mag;
+		S.bReloading = false;
+		FanReadyAt = Now() + 3.f;
+		Toast(TEXT("FAN THE HAMMER"), St.Color);
+	}
+	// SMG capstone LEAD STORM: every 40th shot -> 2 s of +50 % fire rate.
+	if (Type == EArenaWeapon::SMG && bMastered && S.ShotCounter % 40 == 0)
+	{
+		FrenzyUntil = Now() + 2.f;
+		Toast(TEXT("LEAD STORM"), St.Color);
+	}
 
 	const float BaseDamage = St.Damage * (S.bBonusMag ? 1.25f : 1.f);
 	const float SpreadNow = St.Spread + St.Bloom * S.Bloom;
@@ -841,34 +939,56 @@ void UArenaWeaponComponent::FireProjectileWeapon(FArenaSlot& S, const FArenaWeap
 		const int32 Pellets = St.Pellets * Shells;
 		for (int32 P = 0; P < Pellets; ++P)
 		{
-			const bool bCrit = RollCrit(St) || bLastRound;
+			const bool bCrit = RollCrit(St) || bLastRound || bForcedCrit;
 			const float Dmg = BaseDamage * (bCrit ? St.CritMult : 1.f);
 			const float Yaw = FanYaw + FMath::FRandRange(-SpreadNow * 0.5f, SpreadNow * 0.5f);
 			const float SpeedScale = Pellets > 1 ? FMath::FRandRange(0.85f, 1.1f) : 1.f;
-			SpawnProjectile(Type, St, Origin, RotateYaw(AimDir, Yaw), Dmg, bCrit, 0, SpeedScale);
+			SpawnProjectile(Type, St, Origin, RotateYaw(AimDir, Yaw), Dmg, bCrit, CapPierce, SpeedScale);
 		}
 	}
 
 	// ---- Per-weapon extras ----
-	if (Type == EArenaWeapon::Pistol && bGiga && S.ShotCounter % 6 == 0)
+	// Pistol giga BOTTOMLESS FAN: every 6th / 4th / 3rd shot fans 5 / 7 / 9 bullets (tier I / II / III).
+	if (Type == EArenaWeapon::Pistol && bGiga)
 	{
-		for (int32 i = 0; i < 5; ++i)
+		const int32 Every = Tier >= 3 ? 3 : (Tier == 2 ? 4 : 6);
+		const int32 Count = Tier >= 3 ? 9 : (Tier == 2 ? 7 : 5);
+		if (S.ShotCounter % Every == 0)
 		{
-			SpawnProjectile(Type, St, Origin, RotateYaw(AimDir, (i - 2) * 9.f), BaseDamage, false);
+			for (int32 i = 0; i < Count; ++i)
+			{
+				SpawnProjectile(Type, St, Origin, RotateYaw(AimDir, (i - (Count - 1) * 0.5f) * 8.f), BaseDamage, false, Tier >= 3 ? 1 : 0);
+			}
 		}
 	}
-	if (Type == EArenaWeapon::AssaultRifle && bGiga && S.ShotCounter % 8 == 0)
+	// AR giga UNDERBARREL: a grenade every 8th / 5th / 3rd shot (APEX grenades hit 50 % harder).
+	if (Type == EArenaWeapon::AssaultRifle && bGiga && S.ShotCounter % (Tier >= 3 ? 3 : (Tier == 2 ? 5 : 8)) == 0)
 	{
 		FArenaWeaponStats G = StatsOf(EArenaWeapon::GrenadeLauncher);
-		G.Damage = St.Damage * 4.f;
+		G.Damage = St.Damage * 4.f * (Tier >= 3 ? 1.5f : 1.f);
 		G.Radius = 220.f;
 		SpawnProjectile(EArenaWeapon::GrenadeLauncher, G, Origin, AimDir, G.Damage, false);
+	}
+	// ECHO (mastery mechanic): every Nth shot fires a free extra one.
+	if (St.EchoEvery > 0 && S.ShotCounter % St.EchoEvery == 0)
+	{
+		SpawnProjectile(Type, St, Origin, RotateYaw(AimDir, FMath::FRandRange(-4.f, 4.f)), BaseDamage, false, 0, 0.95f);
+	}
+	// Minigun capstone BRASS STORM: +1 bullet at full spin.
+	if (Type == EArenaWeapon::Minigun && bMastered && S.Spin >= 0.99f)
+	{
+		SpawnProjectile(Type, St, Origin, RotateYaw(AimDir, FMath::FRandRange(-SpreadNow, SpreadNow)), BaseDamage, false);
 	}
 	if (Type == EArenaWeapon::DoubleBarrel)
 	{
 		if (ACharacter* Char = Cast<ACharacter>(GetOwner()))
 		{
 			Char->LaunchCharacter(-AimDir * 650.f * Shells, true, false); // recoil jump
+			// Capstone SHOCK SHELL: every shot also blasts a shockwave around you.
+			if (bMastered)
+			{
+				Explode(Char->GetActorLocation(), 320.f, St.Damage * 0.6f, Type, 3.f, St.Color);
+			}
 		}
 	}
 	S.Bloom = FMath::Min(1.f, S.Bloom + 0.08f);
@@ -908,17 +1028,22 @@ void UArenaWeaponComponent::SpawnProjectile(EArenaWeapon Type, const FArenaWeapo
 	switch (Type)
 	{
 	case EArenaWeapon::GrenadeLauncher:
-		P->ClusterCount = bGiga ? 5 : 0;
+		P->ClusterCount = bGiga ? 3 + 2 * GigaTierOf(Type) : 0; // 5 / 7 / 9
 		P->BouncesLeft = 0;
 		Velocity = Dir * Speed * FMath::Cos(FMath::DegreesToRadians(22.f)) + FVector::UpVector * Speed * FMath::Sin(FMath::DegreesToRadians(22.f));
 		Lifetime = St.Fuse + 1.f;
 		break;
 	case EArenaWeapon::Rocket:
-		P->ClusterCount = bGiga ? 4 : 0;
+		P->ClusterCount = bGiga ? 2 + 2 * GigaTierOf(Type) : 0; // 4 / 6 / 8
 		break;
 	case EArenaWeapon::Plasma:
 		P->PassDamageFraction = 0.5f;
 		P->bSingularity = bGiga;
+		if (IsMastered(Type)) // capstone EVENT HORIZON: the orb explodes when it fades
+		{
+			P->Radius = 220.f;
+			P->bDetonateOnEnemy = false;
+		}
 		P->HitRadius = 35.f;
 		P->PierceLeft = 999;
 		break;
@@ -936,6 +1061,7 @@ void UArenaWeaponComponent::FireHitscan(FArenaSlot& S, const FArenaWeaponStats& 
 {
 	const bool bGiga = ProgressOf(S.Type).bGiga;
 	ConsumeAmmo(S, St, 1);
+	ShotKills = 0;
 	const FVector Origin = MuzzleLocation();
 	const int32 Fans = 1 + St.ExtraProjectiles;
 	for (int32 F = 0; F < Fans; ++F)
@@ -964,6 +1090,13 @@ void UArenaWeaponComponent::FireHitscan(FArenaSlot& S, const FArenaWeaponStats& 
 		BeamFX(S.Type, GunTip(), End, St.Color, bGiga ? 1.6f : 1.f, 0.22f);
 		SpawnImpact(End, -Dir, 1.2f, S.Type);
 	}
+	// Sniper capstone HEADHUNTER: a kill refunds the round and resets the cooldown.
+	if (S.Type == EArenaWeapon::Sniper && IsMastered(S.Type) && ShotKills > 0)
+	{
+		S.Ammo = FMath::Min(St.Mag, S.Ammo + 1);
+		S.NextFireTime = Now() - St.Interval;
+		Toast(TEXT("HEADHUNTER"), St.Color);
+	}
 	FireFeedback(St);
 }
 
@@ -974,12 +1107,16 @@ void UArenaWeaponComponent::TickBeam(FArenaSlot& S, const FArenaWeaponStats& St,
 	UWorld* World = GetWorld();
 	if (!bFiringNow)
 	{
+		BeamStart = -1.f;
 		for (TObjectPtr<AArenaFX>& Beam : LaserBeams)
 		{
 			if (Beam) Beam->SetActorHiddenInGame(true);
 		}
 		return;
 	}
+	if (BeamStart < 0.f) BeamStart = Now();
+	// Laser capstone FOCUS: damage ramps to x2 over 2 s of continuous fire.
+	const float Focus = IsMastered(S.Type) ? 1.f + FMath::Clamp((Now() - BeamStart) / 2.f, 0.f, 1.f) : 1.f;
 
 	const float T = Now();
 	const bool bDamageTick = T >= S.NextFireTime;
@@ -1018,7 +1155,7 @@ void UArenaWeaponComponent::TickBeam(FArenaSlot& S, const FArenaWeaponStats& St,
 			for (APawn* Enemy : Hits)
 			{
 				const bool bCrit = RollCrit(St);
-				DealHit(Enemy, St.Damage * (bCrit ? St.CritMult : 1.f), bCrit, S.Type, GetOwner(), Origin, 0.f, 0.f, 0.f);
+				DealHit(Enemy, St.Damage * Focus * (bCrit ? St.CritMult : 1.f), bCrit, S.Type, GetOwner(), Origin, 0.f, 0.f, 0.f);
 			}
 			if (Hits.Num() == 0 && FMath::FRand() < 0.3f)
 			{
@@ -1081,7 +1218,7 @@ void UArenaWeaponComponent::ReleaseRail(FArenaSlot& S, const FArenaWeaponStats& 
 	const float Dmg = St.Damage * FMath::Lerp(0.15f, 1.f, Frac);
 	UpdateAim(0.f);
 	const FVector Origin = MuzzleLocation();
-	const int32 Rails = FMath::Clamp(((bGiga && bFull) ? 3 : 1) + St.ExtraProjectiles, 1, 5);
+	const int32 Rails = FMath::Clamp(((bGiga && bFull) ? 2 + GigaTierOf(S.Type) : 1) + St.ExtraProjectiles, 1, 5); // 3 / 4 / 5
 	const FVector Side = FVector::CrossProduct(AimDir, FVector::UpVector);
 	for (int32 R = 0; R < Rails; ++R)
 	{
@@ -1092,6 +1229,13 @@ void UArenaWeaponComponent::ReleaseRail(FArenaSlot& S, const FArenaWeaponStats& 
 		for (APawn* Enemy : Hits)
 		{
 			DealHit(Enemy, Dmg, bFull, S.Type, GetOwner(), Start, St.Knockback * (0.5f + Frac), 0.f, 0.f);
+		}
+		// Railgun capstone OVERCHARGE: a full-charge rail arcs to 3 more enemies.
+		if (bFull && R == 0 && IsMastered(S.Type) && Hits.Num() > 0 && IsValid(Hits[0]) && BlastDepth == 0)
+		{
+			BlastDepth = 3;
+			ChainCrit(Hits[0], Dmg * 0.6f, S.Type, 3, Hits[0]->GetActorLocation());
+			BlastDepth = 0;
 		}
 		AArenaFX::SpawnBeam(GetWorld(), Start, End, 4.f + 12.f * Frac, St.Color, 0.32f);
 		BeamFX(S.Type, Start + (GunTip() - Origin), End, St.Color, 0.4f + 0.8f * Frac, 0.35f);
@@ -1150,6 +1294,10 @@ void UArenaWeaponComponent::MeleeRelease(FArenaSlot& S, const FArenaWeaponStats&
 		const float Dmg = St.Damage * (bFinisher ? 2.2f : 1.f) * (bCrit ? St.CritMult : 1.f);
 		if (Char) Char->LaunchCharacter(AimDir * (bFinisher ? 600.f : 350.f), true, false);
 		MeleeArc(St, Dmg, St.Range * (bFinisher ? 1.15f : 1.f), St.Spread, St.Knockback * (bFinisher ? 2.f : 1.f), bCrit);
+		if (bFinisher && IsMastered(S.Type))
+		{
+			Heal(10.f); // capstone BERSERKER
+		}
 		if (bFinisher && bGiga && Char)
 		{
 			Explode(Char->GetActorLocation() + AimDir * 150.f, 260.f, St.Damage * 1.5f, S.Type, St.Knockback * 1.5f, GigaPink);
@@ -1289,6 +1437,19 @@ void UArenaWeaponComponent::DealHit(AActor* Target, float Damage, bool bCrit, EA
 	const FVector Where = Target->GetActorLocation();
 	// Mastery XP = damage that actually landed (no overkill), so explosives don't level instantly.
 	const float HPBefore = GetFloatProp(Target, TEXT("Health"), Damage);
+	const float MaxHP = FMath::Max(1.f, GetFloatProp(Target, TEXT("MaxHP"), HPBefore));
+	const bool bBossTarget = BossClass && Target->IsA(BossClass);
+	// OPENER: bonus damage to unhurt enemies.
+	if (St.OpenerBonus > 0.f && HPBefore >= MaxHP - 0.5f) Damage *= 1.f + St.OpenerBonus;
+	// Shotgun capstone POINT BLANK: +60 % within 3.5 m.
+	if (Weapon == EArenaWeapon::Shotgun && IsMastered(Weapon) && FVector::Dist2D(From, Where) < 350.f) Damage *= 1.6f;
+	// EXECUTE: a hit that leaves a (non-boss) enemy under the threshold finishes it.
+	if (St.ExecuteFraction > 0.f && !bBossTarget && HPBefore - Damage > 0.f && (HPBefore - Damage) / MaxHP < St.ExecuteFraction)
+	{
+		Damage = HPBefore + 1.f;
+	}
+	// Gloves capstone BERSERKER: every hit heals.
+	if (Weapon == EArenaWeapon::Gloves && IsMastered(Weapon)) Heal(2.f);
 
 	UGameplayStatics::ApplyDamage(Target, Damage, OwnerPawn ? OwnerPawn->GetController() : nullptr,
 		Causer ? Causer : GetOwner(), UDamageType::StaticClass());
@@ -1307,6 +1468,8 @@ void UArenaWeaponComponent::DealHit(AActor* Target, float Damage, bool bCrit, EA
 	const bool bKilled = !IsValid(Target) || Target->IsActorBeingDestroyed();
 	if (bKilled)
 	{
+		++ShotKills;
+		if (St.KillHeal > 0.f) Heal(St.KillHeal);
 		OnKill(Target, Where, Damage, Weapon);
 	}
 	else
@@ -1332,11 +1495,19 @@ void UArenaWeaponComponent::DealHit(AActor* Target, float Damage, bool bCrit, EA
 		}
 	}
 
-	// Revolver giga: crits arc to 2 more enemies.
+	// Revolver giga: crits arc to 2 / 3 / 5 more enemies (tier I / II / III).
 	if (bCrit && bGiga && Weapon == EArenaWeapon::Revolver && BlastDepth == 0)
 	{
+		const int32 Tier = GigaTierOf(Weapon);
 		BlastDepth = 3; // stop the arcs from arcing again
-		ChainCrit(Target, Damage, Weapon, 2, Where);
+		ChainCrit(Target, Damage, Weapon, Tier >= 3 ? 5 : (Tier == 2 ? 3 : 2), Where);
+		BlastDepth = 0;
+	}
+	// CHAIN (mastery mechanic): crits arc to N enemies for 60 %.
+	else if (bCrit && St.ChainOnCrit > 0 && BlastDepth == 0)
+	{
+		BlastDepth = 3;
+		ChainCrit(Target, Damage * 0.6f, Weapon, St.ChainOnCrit, Where);
 		BlastDepth = 0;
 	}
 }
@@ -1363,6 +1534,16 @@ void UArenaWeaponComponent::Explode(const FVector& Center, float Radius, float D
 {
 	UWorld* World = GetWorld();
 	if (!World || Radius <= 0.f) return;
+	// Rocket capstone GRAVITY SHELL: pull enemies in first. Grenade capstone STICKY FIRE: blasts burn.
+	if (Weapon == EArenaWeapon::Rocket && IsMastered(Weapon) && BlastDepth == 0)
+	{
+		PullEnemies(Center, Radius * 1.8f, 900.f);
+	}
+	if (Weapon == EArenaWeapon::GrenadeLauncher && IsMastered(Weapon) && BurnDps <= 0.f)
+	{
+		BurnDps = 20.f;
+		BurnTime = 3.f;
+	}
 	// The blast actor is the damage causer, so BP_Enemy's own knockback pushes away from the blast.
 	AArenaFX* Blast = AArenaFX::SpawnBlast(World, Center, Radius, Color, 0.28f);
 	SpawnImpact(Center, FVector::UpVector, 2.f);
@@ -1440,7 +1621,7 @@ void UArenaWeaponComponent::OnKill(AActor* Target, const FVector& Where, float H
 	{
 		if (Burn->bInferno && BlastDepth < 2)
 		{
-			PendingBlasts.Add({ Where, 260.f, 25.f * GlobalMods().DamageMult, EArenaWeapon::Flamethrower, FLinearColor(1.f, 0.4f, 0.05f), true, BlastDepth + 1 });
+			PendingBlasts.Add({ Where, GigaTierOf(EArenaWeapon::Flamethrower) >= 2 ? 340.f : 260.f, (GigaTierOf(EArenaWeapon::Flamethrower) >= 2 ? 37.f : 25.f) * GlobalMods().DamageMult, EArenaWeapon::Flamethrower, FLinearColor(1.f, 0.4f, 0.05f), true, BlastDepth + 1 });
 		}
 		Burns.Remove(Target);
 	}
@@ -1450,15 +1631,19 @@ void UArenaWeaponComponent::OnKill(AActor* Target, const FVector& Where, float H
 void UArenaWeaponComponent::AddXP(EArenaWeapon Weapon, float Amount)
 {
 	FArenaWeaponProgress& P = ProgressOf(Weapon);
-	P.XP += Amount;
+	P.XP += Amount * RunMods.XPMult;
 	while (P.Level < ArenaWeaponData::MaxLevel && P.XP >= ArenaWeaponData::XPForLevel(P.Level + 1))
 	{
 		++P.Level;
 		const FArenaWeaponDef& D = ArenaWeaponData::Get(Weapon);
-		Toast(FString::Printf(TEXT("%s MASTERY %d: %s"), *D.Name, P.Level, *D.Mastery[P.Level - 1].Text), Gold);
-		if (P.Level == 3 && !P.bGiga)
+		if (D.Mastery.IsValidIndex(P.Level - 1))
 		{
-			Toast(FString::Printf(TEXT("GIGA %s UNLOCKS AT THE NEXT ARMORY"), *D.GigaName), GigaPink);
+			Toast(FString::Printf(TEXT("%s MASTERY %d: %s"), *D.Name, P.Level, *D.Mastery[P.Level - 1].Text), Gold);
+		}
+		const int32 NextTier = GigaTierOf(Weapon) + 1;
+		if (NextTier <= ArenaWeaponData::MaxGigaTier && P.Level == GigaRequirement(NextTier))
+		{
+			Toast(FString::Printf(TEXT("%s %s UNLOCKS AT THE NEXT ARMORY"), *ArenaWeaponData::GigaTierName(NextTier), *D.GigaName), GigaPink);
 		}
 	}
 }
@@ -1515,7 +1700,7 @@ void UArenaWeaponComponent::TickStatus(float Dt)
 			// Died to something else (slide tackle, contact...): inferno still pops.
 			if (B.bInferno)
 			{
-				PendingBlasts.Add({ B.LastLocation, 260.f, 25.f * GlobalMods().DamageMult, EArenaWeapon::Flamethrower, FLinearColor(1.f, 0.4f, 0.05f), true, 1 });
+				PendingBlasts.Add({ B.LastLocation, GigaTierOf(EArenaWeapon::Flamethrower) >= 2 ? 340.f : 260.f, (GigaTierOf(EArenaWeapon::Flamethrower) >= 2 ? 37.f : 25.f) * GlobalMods().DamageMult, EArenaWeapon::Flamethrower, FLinearColor(1.f, 0.4f, 0.05f), true, 1 });
 			}
 			Burns.Remove(Pair.Key);
 			continue;
@@ -1534,6 +1719,16 @@ void UArenaWeaponComponent::TickStatus(float Dt)
 		{
 			OnKill(A, Loc, B.Dps * Step, B.Weapon);
 			continue;
+		}
+		// Flamethrower capstone WILDFIRE: the fire jumps to a neighbour that isn't burning yet.
+		if (B.Weapon == EArenaWeapon::Flamethrower && IsMastered(EArenaWeapon::Flamethrower))
+		{
+			TSet<TWeakObjectPtr<AActor>> Skip;
+			for (const auto& Other : Burns) Skip.Add(Other.Key);
+			if (APawn* Next = FindNearestEnemy(Loc, 260.f, &Skip))
+			{
+				ApplyBurn(Next, B.Dps * 0.8f, 2.5f, EArenaWeapon::Flamethrower);
+			}
 		}
 		AArenaFX::SpawnPuff(GetWorld(), Loc + FVector(FMath::FRandRange(-20.f, 20.f), FMath::FRandRange(-20.f, 20.f), 40.f),
 			FVector(0, 0, 160.f), 30.f, FLinearColor(1.f, 0.4f, 0.05f), 0.35f);
@@ -1607,6 +1802,7 @@ UArenaWeaponComponent::FHudState UArenaWeaponComponent::BuildHudState() const
 	}
 	H.Level = P.Level;
 	H.bGiga = P.bGiga;
+	H.GigaTier = GigaTierOf(S.Type);
 	if (P.Level >= ArenaWeaponData::MaxLevel)
 	{
 		H.LevelProgress = 1.f;
@@ -1828,7 +2024,7 @@ void UArenaWeaponComponent::BuildOffers()
 	TArray<EArenaWeapon> Picked;
 	for (EArenaWeaponFamily F : Families)
 	{
-		if (Picked.Num() >= 3) break;
+		if (Picked.Num() >= FMath::Clamp(3 + RunMods.ExtraArmoryCards, 3, 4)) break;
 		const TArray<EArenaWeapon>& List = ByFamily[F];
 		Picked.Add(List[FMath::RandRange(0, List.Num() - 1)]);
 	}
@@ -1843,7 +2039,8 @@ void UArenaWeaponComponent::BuildOffers()
 	for (const EArenaWeapon W : Held)
 	{
 		const FArenaWeaponProgress& P = ProgressOf(W);
-		if (P.Level >= 3 && !P.bGiga) GigaReady.Add(W);
+		const int32 NextTier = GigaTierOf(W) + 1;
+		if (NextTier <= ArenaWeaponData::MaxGigaTier && P.Level >= GigaRequirement(NextTier)) GigaReady.Add(W);
 		if (P.Level < ArenaWeaponData::MaxLevel) CanEmpower.Add(W);
 	}
 	if (GigaReady.Num() > 0)
@@ -1853,10 +2050,12 @@ void UArenaWeaponComponent::BuildOffers()
 		FArenaArmoryOffer O;
 		O.Kind = FArenaArmoryOffer::EKind::Giga;
 		O.Type = W;
-		O.Title = FString::Printf(TEXT("GIGA: %s"), *D.GigaName);
-		O.Subtitle = FString::Printf(TEXT("Transforms your %s"), *D.Name);
-		O.Body = D.GigaDesc;
-		O.Status = TEXT("GIGA MODIFIER");
+		const int32 NextTier = GigaTierOf(W) + 1;
+		O.Title = FString::Printf(TEXT("%s: %s"), *ArenaWeaponData::GigaTierName(NextTier), *D.GigaName);
+		O.Subtitle = NextTier == 1 ? FString::Printf(TEXT("Transforms your %s"), *D.Name)
+			: FString::Printf(TEXT("Powers up your giga %s"), *D.Name);
+		O.Body = NextTier == 1 ? D.GigaDesc : D.GigaTierDesc[NextTier - 2];
+		O.Status = FString::Printf(TEXT("GIGA TIER %d / 3"), NextTier);
 		O.Color = GigaPink;
 		O.AccentColor = Gold;
 		Offers.Add(O);
@@ -1914,7 +2113,7 @@ FString UArenaWeaponComponent::SlotLabel(int32 Slot) const
 	if (!S.bValid) return TEXT("EMPTY");
 	const FArenaWeaponProgress& P = ProgressOf(S.Type);
 	return FString::Printf(TEXT("DROP %s\nmastery LV %d%s\n(upgrades are kept)"), *ArenaWeaponData::Get(S.Type).Name, P.Level,
-		P.bGiga ? TEXT(" + GIGA") : TEXT(""));
+		GigaTierOf(S.Type) > 0 ? *(TEXT(" + ") + ArenaWeaponData::GigaTierName(GigaTierOf(S.Type))) : TEXT(""));
 }
 
 void UArenaWeaponComponent::ChooseOffer(int32 OfferIndex, int32 ReplaceSlot)
@@ -1942,12 +2141,13 @@ void UArenaWeaponComponent::ChooseOffer(int32 OfferIndex, int32 ReplaceSlot)
 		}
 		break;
 	case FArenaArmoryOffer::EKind::Giga:
+		P.GigaTier = FMath::Clamp(GigaTierOf(O.Type) + 1, 1, ArenaWeaponData::MaxGigaTier);
 		P.bGiga = true;
 		for (FArenaSlot& S : Slots)
 		{
 			if (S.bValid && S.Type == O.Type) ResetSlotState(S, true);
 		}
-		Toast(FString::Printf(TEXT("GIGA %s"), *D.GigaName), GigaPink);
+		Toast(FString::Printf(TEXT("%s %s"), *ArenaWeaponData::GigaTierName(P.GigaTier), *D.GigaName), GigaPink);
 		break;
 	}
 	CloseArmory();
@@ -2050,8 +2250,37 @@ FString UArenaWeaponComponent::DescribeSlotDetails(int32 Slot) const
 		const int32 Pct = FMath::Clamp(FMath::RoundToInt(100.f * (P.XP - From) / FMath::Max(1.f, To - From)), 0, 100);
 		Out += FString::Printf(TEXT("Mastery LV%d / %d   (%d%% to LV%d)\n"), P.Level, ArenaWeaponData::MaxLevel, Pct, P.Level + 1);
 	}
-	Out += P.bGiga ? FString::Printf(TEXT("GIGA: %s  -  %s\n"), *D.GigaName, *D.GigaDesc)
-		: FString::Printf(TEXT("Giga (locked): %s\n"), *D.GigaName);
+	const int32 Tier = GigaTierOf(S.Type);
+	if (Tier > 0)
+	{
+		Out += FString::Printf(TEXT("%s: %s  -  %s\n"), *ArenaWeaponData::GigaTierName(Tier), *D.GigaName,
+			Tier == 1 ? *D.GigaDesc : *D.GigaTierDesc[Tier - 2]);
+	}
+	else
+	{
+		Out += FString::Printf(TEXT("Giga (needs mastery %d): %s\n"), GigaRequirement(1), *D.GigaName);
+	}
+	if (Tier > 0 && Tier < ArenaWeaponData::MaxGigaTier)
+	{
+		Out += FString::Printf(TEXT("Next: %s at mastery %d\n"), *ArenaWeaponData::GigaTierName(Tier + 1), GigaRequirement(Tier + 1));
+	}
+	if (P.Level < ArenaWeaponData::MaxLevel && D.Mastery.IsValidIndex(P.Level))
+	{
+		Out += FString::Printf(TEXT("Next mastery: %s\n"), *D.Mastery[P.Level].Text);
+	}
+	TArray<FString> Mech;
+	if (St.ExecuteFraction > 0.f) Mech.Add(FString::Printf(TEXT("execute <%.0f%%"), St.ExecuteFraction * 100.f));
+	if (St.EchoEvery > 0) Mech.Add(FString::Printf(TEXT("echo every %d"), St.EchoEvery));
+	if (St.OpenerBonus > 0.f) Mech.Add(FString::Printf(TEXT("opener +%.0f%%"), St.OpenerBonus * 100.f));
+	if (St.ChainOnCrit > 0) Mech.Add(FString::Printf(TEXT("crit chain %d"), St.ChainOnCrit));
+	if (St.MomentumDmg > 0.f) Mech.Add(FString::Printf(TEXT("momentum +%.0f%%"), St.MomentumDmg * 100.f));
+	if (St.AdrenalineRate > 0.f) Mech.Add(FString::Printf(TEXT("adrenaline +%.0f%%"), St.AdrenalineRate * 100.f));
+	if (St.KillHeal > 0.f) Mech.Add(FString::Printf(TEXT("+%.0f HP per kill"), St.KillHeal));
+	if (St.BleedFraction > 0.f) Mech.Add(FString::Printf(TEXT("bleed %.0f%%"), St.BleedFraction * 100.f));
+	if (St.FrostTime > 0.f) Mech.Add(FString::Printf(TEXT("frost %.1fs"), St.FrostTime));
+	if (St.KillBlastFraction > 0.f) Mech.Add(FString::Printf(TEXT("kill blast %.0f%%"), St.KillBlastFraction * 100.f));
+	if (IsMastered(S.Type)) Mech.Add(D.CapstoneName);
+	if (Mech.Num() > 0) Out += TEXT("Mechanics: ") + FString::Join(Mech, TEXT(", ")) + TEXT("\n");
 	Out += FString::Printf(TEXT("\nDamage %.0f%s   %.1f shots/s\n"), St.Damage,
 		St.Pellets > 1 ? *FString::Printf(TEXT(" x%d"), St.Pellets) : TEXT(""), 1.f / FMath::Max(0.01f, St.Interval));
 	if (St.Mag > 0)
@@ -2104,7 +2333,8 @@ void UArenaWeaponComponent::DebugSetLevel(int32 Level)
 void UArenaWeaponComponent::DebugToggleGiga()
 {
 	FArenaWeaponProgress& P = ProgressOf(Active().Type);
-	P.bGiga = !P.bGiga;
+	P.GigaTier = (GigaTierOf(Active().Type) + 1) % (ArenaWeaponData::MaxGigaTier + 1); // 0 -> I -> II -> III -> 0
+	P.bGiga = P.GigaTier > 0;
 	ResetSlotState(Active(), true);
 }
 

@@ -37,6 +37,7 @@ private:
 	UFUNCTION() void OnCard1();
 	UFUNCTION() void OnCard2();
 	UFUNCTION() void OnCard3();
+	UFUNCTION() void OnCard4();
 	UFUNCTION() void OnSlot0();
 	UFUNCTION() void OnSlot1();
 	UFUNCTION() void OnBack();

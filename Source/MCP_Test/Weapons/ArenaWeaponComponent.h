@@ -111,6 +111,7 @@ public:
 		int32 Level = 0;
 		float LevelProgress = 0.f;
 		bool bGiga = false;
+		int32 GigaTier = 0;
 		FString AmmoText;
 		float Bar = 0.f;          // reload / heat / charge / spin
 		FLinearColor BarColor = FLinearColor::White;
@@ -123,6 +124,12 @@ public:
 	// Progression / UI
 	FString DescribeStartingWeapon() const;
 	void AddArmoryRerolls(int32 Count) { ArmoryRerolls += Count; }
+	/** Shard Shop boosts and permanent perks for this run (progression subsystem). */
+	void SetRunMods(const FArenaRunMods& Mods);
+	/** GIGA START boost: the weapon in the active slot gets mastery 3 and Giga I. */
+	void GrantGigaStart();
+	/** Mastery level the next giga tier of a weapon needs (perks included). */
+	int32 GigaRequirement(int32 Tier) const;
 	int32 GetArmoryRerolls() const { return ArmoryRerolls; }
 	/** Rolls new armory offers (Shard Shop boost). */
 	bool RerollArmory();
@@ -332,6 +339,14 @@ private:
 	FVector GunTipLocal = FVector::ZeroVector;
 	float FlameUntil = 0.f;
 	bool bGunBoneHidden = false;
+	// ---- Mastery 10 / Giga tiers (2026-12-06) ----
+	FArenaRunMods RunMods;
+	float FrenzyUntil = -1.f;      // SMG LEAD STORM
+	float FanReadyAt = -1.f;       // Revolver FAN THE HAMMER cooldown
+	float BeamStart = -1.f;        // Laser FOCUS ramp
+	int32 ShotKills = 0;           // kills from the current hitscan shot (Sniper HEADHUNTER)
+	int32 GigaTierOf(EArenaWeapon Type) const;
+	bool IsMastered(EArenaWeapon Type) const;
 	void OnOverlayPressed();
 	void OnOverlayReleased();
 	bool bEndlessRun = false;

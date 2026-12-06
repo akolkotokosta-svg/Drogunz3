@@ -97,7 +97,7 @@ void UArenaHubWidget::NativeConstruct()
 	Cards.Reset();
 	BuildCards(WeaponGrid, EArenaHubCardKind::Weapon, (int32)EArenaWeapon::Count, 5);
 	BuildCards(UpgradeGrid, EArenaHubCardKind::Upgrade, (int32)EArenaStartUpgrade::Count, 3);
-	BuildCards(ShopGrid, EArenaHubCardKind::Boost, (int32)EArenaBoost::Count, 4);
+	BuildCards(ShopGrid, EArenaHubCardKind::Boost, (int32)EArenaBoost::Count + (int32)EArenaPerk::Count, 6); // boosts, then permanent perks
 	ShowPage(0);
 	RefreshAll();
 }
@@ -183,6 +183,18 @@ FArenaHubCardData UArenaHubWidget::GetCardData(EArenaHubCardKind Kind, int32 Ind
 			D.Action = I.Level < I.MaxLevel ? FString::Printf(TEXT("LEVEL UP  %d"), I.NextCost) : FString();
 		}
 	}
+	else if (Index >= (int32)EArenaBoost::Count)
+	{
+		const TArray<FArenaPerkInfo> All = P->GetPerks();
+		const int32 Pi = Index - (int32)EArenaBoost::Count;
+		if (!All.IsValidIndex(Pi)) return D;
+		const FArenaPerkInfo& I = All[Pi];
+		D.Title = I.Name;
+		D.Info = I.Description + TEXT("\n\nPERMANENT PERK. Always on in Endless.");
+		D.TitleColor = FLinearColor::White;
+		if (I.bOwned) { D.Status = TEXT("OWNED - ALWAYS ON"); D.StatusColor = Gold; D.FrameColor = Gold; }
+		else { D.Status = FString::Printf(TEXT("BUY  %d SHARDS"), I.Cost); D.StatusColor = Shards >= I.Cost ? ShardBlue : Bad; D.FrameColor = ShopFrame; }
+	}
 	else
 	{
 		const TArray<FArenaBoostInfo> All = P->GetBoosts();
@@ -235,7 +247,7 @@ void UArenaHubWidget::RefreshAll()
 	const FString Loadout = LoadoutSummary();
 	LoadoutText->SetText(FText::FromString(Loadout));
 	UpgradeInfoText->SetText(FText::FromString(Loadout + TEXT("\nClick a card to equip or remove it. LEVEL UP makes it stronger for good.\nEquipped upgrades grow one step for every floor you clear (max 5).")));
-	ShopInfoText->SetText(FText::FromString(TEXT("One-run boosts. Buy them here; they're used up when your next Endless run starts. You can hold one of each.")));
+	ShopInfoText->SetText(FText::FromString(TEXT("BOOSTS (first 14): one run each, used up when your next Endless run starts. PERKS (last 7): bought once, always on. Scroll for more.")));
 
 	// Records
 	const FArenaRecords R = P->GetRecords();
@@ -352,6 +364,16 @@ void UArenaHubWidget::HandleCard(EArenaHubCardKind Kind, int32 Index, bool bActi
 			else if (R == 2) Message(FString::Printf(TEXT("%s removed"), *I.Name), Muted);
 			else Message(TEXT("All 3 slots are full: remove an upgrade first"), Bad);
 		}
+	}
+	else if (Index >= (int32)EArenaBoost::Count)
+	{
+		const TArray<FArenaPerkInfo> All = P->GetPerks();
+		const int32 Pi = Index - (int32)EArenaBoost::Count;
+		if (!All.IsValidIndex(Pi)) return;
+		const FArenaPerkInfo& I = All[Pi];
+		if (I.bOwned) Message(FString::Printf(TEXT("%s is already yours"), *I.Name), Muted);
+		else if (P->TryBuyPerk(I.Perk)) Message(FString::Printf(TEXT("%s unlocked forever"), *I.Name), Good);
+		else Message(FString::Printf(TEXT("Not enough shards: %s costs %d"), *I.Name, I.Cost), Bad);
 	}
 	else
 	{

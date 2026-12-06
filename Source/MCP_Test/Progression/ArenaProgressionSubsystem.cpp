@@ -35,6 +35,13 @@ namespace
 		return Default;
 	}
 
+	void SetNum(UObject* Obj, FName Name, float Value)
+	{
+		FProperty* P = Obj ? Obj->GetClass()->FindPropertyByName(Name) : nullptr;
+		if (FDoubleProperty* D = CastField<FDoubleProperty>(P)) D->SetPropertyValue_InContainer(Obj, Value);
+		else if (FFloatProperty* F = CastField<FFloatProperty>(P)) F->SetPropertyValue_InContainer(Obj, Value);
+	}
+
 	bool GetBool(const UObject* Obj, FName Name)
 	{
 		const FBoolProperty* B = CastField<FBoolProperty>(FindProp(Obj, Name));
@@ -247,6 +254,7 @@ void UArenaProgressionSubsystem::StartRun(UWorld* World, AActor* Director)
 	EnsureUpgradeData();
 	RunGrowthSteps = 0;
 	bReviveUsed = false;
+	bSecondWindUsed = false;
 	bUpgradesApplied = false;
 	for (int32 i = 0; i < (int32)EArenaBoost::Count; ++i)
 	{
@@ -264,6 +272,7 @@ void UArenaProgressionSubsystem::StartRun(UWorld* World, AActor* Director)
 				if (RunBoosts[(int32)EArenaBoost::Veteran]) W0->DebugSetLevel(2);
 				if (RunBoosts[(int32)EArenaBoost::ArmoryReroll]) W0->AddArmoryRerolls(1);
 			}
+			ApplyRunMods(Pawn0); // Shard Shop boosts + permanent perks (2026-12-06)
 		}
 	}
 	SpawnHandle = World->AddOnActorSpawnedHandler(FOnActorSpawned::FDelegate::CreateUObject(this, &UArenaProgressionSubsystem::OnActorSpawned));
@@ -307,6 +316,7 @@ void UArenaProgressionSubsystem::HandleEnemyDestroyed(AActor* Actor)
 		++Run.BossKills;
 		// Floor-clear bonus for the boss room: 10 shards per floor number.
 		AwardShards(10 * FMath::Max(1, Run.Floor), FString::Printf(TEXT("FLOOR %d CLEARED"), Run.Floor), ShardBlue);
+		if (RunBoosts[(int32)EArenaBoost::BossBounty]) AwardShards(50, TEXT("BOSS BOUNTY"), ShardBlue);
 	}
 	CheckMilestones();
 }
@@ -367,6 +377,18 @@ void UArenaProgressionSubsystem::PollRun()
 	APlayerController* PC = World->GetFirstPlayerController();
 	if (APawn* Pawn = PC ? PC->GetPawn() : nullptr)
 	{
+		// SECOND WIND boost: the first time under 25 % HP, heal 40 %.
+		if (RunBoosts[(int32)EArenaBoost::SecondWind] && !bSecondWindUsed && !GetBool(Pawn, TEXT("bDead")))
+		{
+			const float HP = GetNum(Pawn, TEXT("Health"), 100.f);
+			const float MaxHP = FMath::Max(1.f, GetNum(Pawn, TEXT("MaxHealth"), 100.f));
+			if (HP > 0.f && HP < MaxHP * 0.25f)
+			{
+				bSecondWindUsed = true;
+				SetNum(Pawn, TEXT("Health"), FMath::Min(MaxHP, HP + MaxHP * 0.4f));
+				Toast(TEXT("SECOND WIND"), FLinearColor(0.45f, 0.8f, 1.f));
+			}
+		}
 		if (GetBool(Pawn, TEXT("bDead")) && !TryRevive(Pawn))
 		{
 			if (const UArenaWeaponComponent* W = Pawn->FindComponentByClass<UArenaWeaponComponent>())
