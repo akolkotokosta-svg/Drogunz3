@@ -21,6 +21,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "HAL/IConsoleManager.h"
@@ -143,6 +144,24 @@ void UArenaWeaponComponent::RefreshWeaponModel()
 
 	UStaticMesh* SM = LoadCached<UStaticMesh>(V.Mesh);
 	GunMesh->SetStaticMesh(SM);
+	GunMesh->EmptyOverrideMaterials();
+	// The two realistic Fab models (RPG7, flamethrower) come with untextured materials, so they get the
+	// stylized two-tone paint in the weapon's colour and match the retro blasters. The RPG7 file also
+	// holds a loose spare rocket on its own slot, which is hidden.
+	if (SM && (Type == EArenaWeapon::Rocket || Type == EArenaWeapon::Flamethrower))
+	{
+		UMaterialInterface* BodyBase = LoadCached<UMaterialInterface>(TEXT("/Game/Arena/FX/M_WeaponBody.M_WeaponBody"));
+		UMaterialInterface* Invisible = LoadCached<UMaterialInterface>(TEXT("/Game/Arena/FX/M_Invisible.M_Invisible"));
+		UMaterialInstanceDynamic* Body = BodyBase ? UMaterialInstanceDynamic::Create(BodyBase, GunMesh) : nullptr;
+		if (Body) Body->SetVectorParameterValue(TEXT("Color"), StatsOf(Type).Color);
+		const TArray<FName> ModelSlots = GunMesh->GetMaterialSlotNames();
+		for (int32 i = 0; i < ModelSlots.Num(); ++i)
+		{
+			const bool bSpareRocket = ModelSlots[i].ToString().Contains(TEXT("Rocket"));
+			if (bSpareRocket && Invisible) GunMesh->SetMaterial(i, Invisible);
+			else if (Body) GunMesh->SetMaterial(i, Body);
+		}
+	}
 	GunMesh->SetVisibility(SM != nullptr, true);
 
 	if (SM)
@@ -162,7 +181,8 @@ void UArenaWeaponComponent::RefreshWeaponModel()
 		{
 			const FVector Trig = GunCS.InverseTransformPositionNoScale(RefPoseCS(Ref, TriggerIdx).GetLocation());
 			const FVector Down = (Trig - Barrel * FVector::DotProduct(Trig, Barrel)).GetSafeNormal();
-			if (!Down.IsNearlyZero()) Up = -Down;
+			// The trigger bone sits on the side the gun's top faces (checked in Play: the other way was upside down).
+			if (!Down.IsNearlyZero()) Up = Down;
 		}
 		if (FMath::Abs(FVector::DotProduct(Up, Barrel)) > 0.95f) Up = FVector::CrossProduct(Barrel, FVector::RightVector).GetSafeNormal();
 
@@ -173,13 +193,31 @@ void UArenaWeaponComponent::RefreshWeaponModel()
 
 		const FBox Box = SM->GetBoundingBox();
 		const float CompScale = FMath::Max(0.01f, Skel->GetComponentScale().X);
-		const float Scale = V.Length / FMath::Max(1.f, Box.GetSize().Y) / CompScale;
+		// 30 % over life size so the model reads from the top-down camera.
+		const float Scale = 1.3f * V.Length / FMath::Max(1.f, Box.GetSize().Y) / CompScale;
 		const FVector Center = Box.GetCenter();
 		GunTipLocal = FVector(Center.X, bBackwards ? Box.Min.Y : Box.Max.Y, Center.Z + Box.GetExtent().Z * 0.25f);
 
-		const FTransform ModelInGun(Align, FVector(GGunX, GGunY, GGunZ), FVector(Scale));
+		// The flamethrower model's pivot sits ahead of its grip: pull it back into the hand.
+		const FVector GripShift = bBackwards ? -Barrel * (22.f / CompScale) : FVector::ZeroVector;
+		const FTransform ModelInGun(Align, FVector(GGunX, GGunY, GGunZ) + GripShift, FVector(Scale));
 		GunMesh->AttachToComponent(Skel, FAttachmentTransformRules::KeepRelativeTransform, HandBone);
 		GunMesh->SetRelativeTransform(ModelInGun);
+
+		// Stylized look: a glowing rim in the weapon's colour (overlay material, fresnel), so every
+		// gun reads clearly against the dark floor and matches its shots.
+		// (Not on the RPG7: the overlay would also outline its hidden spare rocket.)
+		GunMesh->SetOverlayMaterial(nullptr);
+		UMaterialInterface* GlowBase = Type == EArenaWeapon::Rocket ? nullptr
+			: LoadCached<UMaterialInterface>(TEXT("/Game/Arena/FX/M_WeaponGlow.M_WeaponGlow"));
+		if (GlowBase)
+		{
+			UMaterialInstanceDynamic* Glow = UMaterialInstanceDynamic::Create(GlowBase, GunMesh);
+			const FLinearColor C = StatsOf(Type).Color;
+			Glow->SetVectorParameterValue(TEXT("Color"), C);
+			// Strength (Intensity, Base) comes from M_WeaponGlow's defaults so it can be tuned in the editor.
+			GunMesh->SetOverlayMaterial(Glow);
+		}
 		UE_LOG(LogArenaWeapons, Log, TEXT("Weapon model %s: scale %.3f barrel %s up %s"),
 			*SM->GetName(), Scale, *Barrel.ToCompactString(), *Up.ToCompactString());
 	}

@@ -106,7 +106,7 @@ namespace
 		auto& Fi = V[(int32)EArenaWeapon::Gloves];
 		Fi.Mesh = nullptr; // energy fists
 		Fi.FireAnim = ANIM(Cast); Fi.AnimRate = 1.8f;
-		Fi.Muzzle = SPELL(NS_Free_Spells_Aura_Fire); Fi.MuzzleScale = 0.18f; // hand aura
+		Fi.Muzzle = SPELL(NS_Free_Spells_Aura_Fire); Fi.MuzzleScale = 0.4f; // hand aura
 		Fi.Impact = LASER("Hit/", NS_Hit_02); Fi.ImpactScale = 0.7f; Fi.bImpactColor = true;
 		Fi.Explosion = SPELL(NS_Free_Spells_Shockwave); Fi.ExplosionScale = 0.6f;
 		return V;
