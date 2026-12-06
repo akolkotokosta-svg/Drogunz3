@@ -1,7 +1,9 @@
 #include "ArenaWeaponHUD.h"
 #include "UI/DrogunzStyle.h"
 #include "Blueprint/WidgetTree.h"
+#include "Components/Border.h"
 #include "Components/CanvasPanel.h"
+#include "GameFramework/Pawn.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
@@ -79,19 +81,24 @@ TSharedRef<SWidget> UArenaWeaponHUD::RebuildWidget()
 		PromptText = MakeText(16.f, FLinearColor(1.f, 0.45f, 0.3f));
 		Panel->AddChildToVerticalBox(PromptText);
 
-		// ---- Toasts, bottom centre ----
+		// ---- Messages (mastery, giga, boosts...): upper centre, big, on a dark plate, 4.5 s ----
 		UVerticalBox* Toasts = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
 		UCanvasPanelSlot* TS = Root->AddChildToCanvas(Toasts);
-		TS->SetAnchors(FAnchors(0.5f, 1.f));
-		TS->SetAlignment(FVector2D(0.5f, 1.f));
-		TS->SetPosition(FVector2D(0.f, -150.f));
+		TS->SetAnchors(FAnchors(0.5f, 0.19f));
+		TS->SetAlignment(FVector2D(0.5f, 0.f));
+		TS->SetPosition(FVector2D(0.f, 0.f));
 		TS->SetAutoSize(true);
 		for (int32 i = 0; i < 3; ++i)
 		{
-			ToastTexts[i] = MakeText(20.f, FLinearColor::White);
+			ToastBoxes[i] = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass());
+			ToastBoxes[i]->SetBrushColor(FLinearColor(0.f, 0.f, 0.f, 0.72f));
+			ToastBoxes[i]->SetPadding(FMargin(22.f, 8.f));
+			ToastBoxes[i]->SetVisibility(ESlateVisibility::Collapsed);
+			ToastTexts[i] = MakeText(i == 0 ? 26.f : 20.f, FLinearColor::White);
 			ToastTexts[i]->SetJustification(ETextJustify::Center);
-			ToastTexts[i]->SetVisibility(ESlateVisibility::Collapsed);
-			Toasts->AddChildToVerticalBox(ToastTexts[i])->SetHorizontalAlignment(HAlign_Center);
+			ToastBoxes[i]->SetContent(ToastTexts[i]);
+			Toasts->AddChildToVerticalBox(ToastBoxes[i])->SetHorizontalAlignment(HAlign_Center);
+			Cast<UVerticalBoxSlot>(ToastBoxes[i]->Slot)->SetPadding(FMargin(0.f, 0.f, 0.f, 6.f));
 		}
 	}
 	return Super::RebuildWidget();
@@ -127,7 +134,8 @@ void UArenaWeaponHUD::ShowToast(const FString& Text, const FLinearColor& Color)
 	}
 	ToastTexts[0]->SetText(FText::FromString(Text));
 	ToastTexts[0]->SetColorAndOpacity(FSlateColor(DrogunzStyle::Mono(Color)));
-	ToastTimes[0] = 2.8f;
+	ToastTimes[0] = 4.5f;
+	if (ToastBoxes[0]) ToastBoxes[0]->SetRenderScale(FVector2D(1.15f, 1.15f)); // pops, settles in NativeTick
 }
 
 void UArenaWeaponHUD::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
@@ -135,9 +143,64 @@ void UArenaWeaponHUD::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 	Super::NativeTick(MyGeometry, InDeltaTime);
 	for (int32 i = 0; i < 3; ++i)
 	{
-		if (!ToastTexts[i]) continue;
+		if (!ToastTexts[i] || !ToastBoxes[i]) continue;
 		ToastTimes[i] = FMath::Max(0.f, ToastTimes[i] - InDeltaTime);
-		ToastTexts[i]->SetVisibility(ToastTimes[i] > 0.f ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-		ToastTexts[i]->SetRenderOpacity(FMath::Clamp(ToastTimes[i] / 0.6f, 0.f, 1.f));
+		ToastBoxes[i]->SetVisibility(ToastTimes[i] > 0.f ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		ToastBoxes[i]->SetRenderOpacity(FMath::Clamp(ToastTimes[i] / 0.8f, 0.f, 1.f));
+		const FVector2D Sc = ToastBoxes[i]->GetRenderTransform().Scale;
+		ToastBoxes[i]->SetRenderScale(FMath::Vector2DInterpTo(Sc, FVector2D(1.f, 1.f), InDeltaTime, 12.f));
 	}
+	UpdateHealthBar(InDeltaTime);
+}
+
+void UArenaWeaponHUD::UpdateHealthBar(float Dt)
+{
+	// WBP_HUD (the player's "HUD" variable) owns the HealthBar and sets its percent; we size it and label it.
+	APawn* Pawn = GetOwningPlayerPawn();
+	if (!Pawn) return;
+	const FObjectPropertyBase* HudProp = CastField<FObjectPropertyBase>(Pawn->GetClass()->FindPropertyByName(TEXT("HUD")));
+	UUserWidget* Hud = HudProp ? Cast<UUserWidget>(HudProp->GetObjectPropertyValue_InContainer(Pawn)) : nullptr;
+	UWidget* BarW = Hud ? Hud->GetWidgetFromName(TEXT("HealthBar")) : nullptr;
+	UCanvasPanelSlot* BarSlot = BarW ? Cast<UCanvasPanelSlot>(BarW->Slot) : nullptr;
+	UCanvasPanel* HudRoot = Hud && Hud->WidgetTree ? Cast<UCanvasPanel>(Hud->WidgetTree->RootWidget) : nullptr;
+	if (!BarSlot || !HudRoot) return;
+
+	auto Num = [Pawn](FName Name, float Def)
+	{
+		const FProperty* P = Pawn->GetClass()->FindPropertyByName(Name);
+		if (const FDoubleProperty* D = CastField<FDoubleProperty>(P)) return (float)D->GetPropertyValue_InContainer(Pawn);
+		if (const FFloatProperty* F = CastField<FFloatProperty>(P)) return F->GetPropertyValue_InContainer(Pawn);
+		return Def;
+	};
+	const float MaxHP = FMath::Max(1.f, Num(TEXT("MaxHealth"), 100.f));
+	const float HP = FMath::Clamp(Num(TEXT("Health"), MaxHP), 0.f, MaxHP);
+
+	// 3 px per max HP (100 HP = 300 px), eased so a max-HP upgrade visibly grows the bar.
+	const float Target = FMath::Clamp(MaxHP * 3.f, 240.f, 900.f);
+	HPBarWidth = HPBarWidth < 0.f ? Target : FMath::FInterpTo(HPBarWidth, Target, Dt, 6.f);
+	const FVector2D Size(HPBarWidth, FMath::Max(BarSlot->GetSize().Y, 26.f));
+	BarSlot->SetSize(Size);
+
+	if (!HPText)
+	{
+		HPText = Hud->WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
+		FSlateFontInfo Font = HPText->GetFont();
+		Font.Size = 14;
+		Font.TypefaceFontName = TEXT("Bold");
+		Font.OutlineSettings.OutlineSize = 2;
+		Font.OutlineSettings.OutlineColor = FLinearColor(0.f, 0.f, 0.f, 0.95f);
+		HPText->SetFont(Font);
+		HPText->SetJustification(ETextJustify::Center);
+		HPText->SetVisibility(ESlateVisibility::HitTestInvisible);
+		HudRoot->AddChildToCanvas(HPText);
+	}
+	if (UCanvasPanelSlot* TS = Cast<UCanvasPanelSlot>(HPText->Slot))
+	{
+		TS->SetAnchors(BarSlot->GetAnchors());
+		TS->SetAlignment(BarSlot->GetAlignment());
+		TS->SetPosition(BarSlot->GetPosition() + FVector2D(0.f, 3.f));
+		TS->SetSize(Size);
+		TS->SetZOrder(BarSlot->GetZOrder() + 1);
+	}
+	HPText->SetText(FText::FromString(FString::Printf(TEXT("%d / %d"), FMath::CeilToInt(HP), FMath::RoundToInt(MaxHP))));
 }

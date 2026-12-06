@@ -21,6 +21,8 @@ class AArenaFX;
 class UArenaWeaponHUD;
 class UArenaArmoryWidget;
 class UUserWidget;
+class UArenaCombatTextWidget;
+enum class EArenaDamageKind : uint8;
 class UStaticMeshComponent;
 class UNiagaraComponent;
 class UNiagaraSystem;
@@ -118,6 +120,16 @@ public:
 		FString BarLabel;
 		FString OtherSlot;
 		FString Prompt;
+		// Meter under the player (HUD overhaul 2026-12-06): shown only while in use.
+		bool bMeter = false;
+		float MeterFrac = 0.f;
+		FLinearColor MeterColor = FLinearColor::White;
+		FString MeterLabel;
+		float ZoneStart = -1.f;   // assault rifle perfect-reload window (0..1 of the bar)
+		float ZoneEnd = -1.f;
+		FString Flash;            // PERFECT / JAMMED / OVERHEATED, for about a second
+		FLinearColor FlashColor = FLinearColor::White;
+		float FlashAge = 99.f;
 	};
 	FHudState BuildHudState() const;
 
@@ -126,6 +138,8 @@ public:
 	void AddArmoryRerolls(int32 Count) { ArmoryRerolls += Count; }
 	/** Shard Shop boosts and permanent perks for this run (progression subsystem). */
 	void SetRunMods(const FArenaRunMods& Mods);
+	/** Floating damage number over an enemy (HUD overhaul). */
+	void AddDamageNumber(AActor* Target, float Amount, EArenaDamageKind Kind);
 	/** GIGA START boost: the weapon in the active slot gets mastery 3 and Giga I. */
 	void GrantGigaStart();
 	/** Mastery level the next giga tier of a weapon needs (perks included). */
@@ -341,6 +355,12 @@ private:
 	bool bGunBoneHidden = false;
 	// ---- Mastery 10 / Giga tiers (2026-12-06) ----
 	FArenaRunMods RunMods;
+	UPROPERTY()
+	TObjectPtr<UArenaCombatTextWidget> CombatText;
+	FString FlashText;
+	FLinearColor FlashColor = FLinearColor::White;
+	float FlashTime = -100.f;
+	void FlashMeter(const FString& Text, const FLinearColor& Color) { FlashText = Text; FlashColor = Color; FlashTime = Now(); }
 	float FrenzyUntil = -1.f;      // SMG LEAD STORM
 	float FanReadyAt = -1.f;       // Revolver FAN THE HAMMER cooldown
 	float BeamStart = -1.f;        // Laser FOCUS ramp

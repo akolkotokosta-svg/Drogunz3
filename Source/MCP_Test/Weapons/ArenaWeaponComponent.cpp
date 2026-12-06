@@ -12,6 +12,7 @@
 #include "UI/ArenaArmoryWidget.h"
 #include "UI/ArenaEnemyBarsWidget.h"
 #include "UI/ArenaRunScreens.h"
+#include "UI/ArenaCombatText.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/CanvasPanel.h"
 
@@ -422,6 +423,20 @@ void UArenaWeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 			EnemyBars->AddToViewport(3); // above WBP_HUD (boss bar chunk), below the weapon HUD
 		}
 	}
+	if (!CombatText && PC && PC->IsLocalController())
+	{
+		CombatText = CreateWidget<UArenaCombatTextWidget>(PC, UArenaCombatTextWidget::StaticClass());
+		if (CombatText)
+		{
+			if (CombatText->WidgetTree && !CombatText->WidgetTree->RootWidget)
+			{
+				CombatText->WidgetTree->RootWidget = CombatText->WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass());
+			}
+			CombatText->SetWeapons(this);
+			CombatText->SetVisibility(ESlateVisibility::HitTestInvisible);
+			CombatText->AddToViewport(4); // damage numbers + player meters, above the enemy bars
+		}
+	}
 
 	LifestealBudget = FMath::Min(8.f, LifestealBudget + 8.f * DeltaTime);
 	TickStatus(DeltaTime);
@@ -626,12 +641,14 @@ void UArenaWeaponComponent::StartReload(FArenaSlot& S, const FArenaWeaponStats& 
 					S.bReloading = false;
 					S.bBonusMag = true;
 					Toast(TEXT("PERFECT RELOAD  +25% DAMAGE"), Gold);
+					FlashMeter(TEXT("PERFECT!"), FLinearColor(1.f, 0.82f, 0.18f));
 					CallOwnerFunction(TEXT("AddShake"), 4.f, true);
 				}
 				else
 				{
 					S.ReloadEnd += 0.5f;
 					Toast(TEXT("JAMMED"), FLinearColor(1.f, 0.3f, 0.2f));
+					FlashMeter(TEXT("JAMMED"), FLinearColor(1.f, 0.2f, 0.15f));
 				}
 			}
 			return;
@@ -785,6 +802,7 @@ void UArenaWeaponComponent::ConsumeAmmo(FArenaSlot& S, const FArenaWeaponStats& 
 		{
 			S.Heat = 100.f;
 			S.bOverheated = true;
+			FlashMeter(S.Type == EArenaWeapon::Flamethrower ? TEXT("OUT OF FUEL") : TEXT("OVERHEATED"), FLinearColor(1.f, 0.25f, 0.1f));
 			if (S.Type == EArenaWeapon::Plasma)
 			{
 				S.bReloading = true; // forced vent
@@ -1453,8 +1471,20 @@ void UArenaWeaponComponent::DealHit(AActor* Target, float Damage, bool bCrit, EA
 	// Gloves capstone BERSERKER: every hit heals.
 	if (Weapon == EArenaWeapon::Gloves && IsMastered(Weapon)) Heal(2.f);
 
+	const bool bExecuted = St.ExecuteFraction > 0.f && Damage > HPBefore && HPBefore - Damage <= 0.f && Damage - HPBefore <= 1.01f;
 	UGameplayStatics::ApplyDamage(Target, Damage, OwnerPawn ? OwnerPawn->GetController() : nullptr,
 		Causer ? Causer : GetOwner(), UDamageType::StaticClass());
+	{
+		EArenaDamageKind Kind = EArenaDamageKind::Normal;
+		const EArenaWeaponFamily Fam = ArenaWeaponData::Get(Weapon).Family;
+		if (bExecuted) Kind = EArenaDamageKind::Execute;
+		else if (bCrit) Kind = EArenaDamageKind::Crit;
+		else if (Weapon == EArenaWeapon::Flamethrower) Kind = EArenaDamageKind::Fire;
+		else if (St.FrostTime > 0.f) Kind = EArenaDamageKind::Frost;
+		else if (Fam == EArenaWeaponFamily::Energy) Kind = EArenaDamageKind::Energy;
+		else if (Fam == EArenaWeaponFamily::Explosive) Kind = EArenaDamageKind::Explosive;
+		AddDamageNumber(Target, Damage, Kind);
+	}
 	AddXP(Weapon, FMath::Clamp(HPBefore, 0.f, Damage));
 	if (St.Lifesteal > 0.f)
 	{
@@ -1716,6 +1746,7 @@ void UArenaWeaponComponent::TickStatus(float Dt)
 		if (FBurnState* Live = Burns.Find(Pair.Key)) Live->LastLocation = Loc;
 		// The enemy is its own damage causer, so ticks don't knock it around.
 		UGameplayStatics::ApplyDamage(A, B.Dps * Step, OwnerPawn ? OwnerPawn->GetController() : nullptr, A, UDamageType::StaticClass());
+		AddDamageNumber(A, B.Dps * Step, EArenaDamageKind::DoT);
 		AddXP(B.Weapon, B.Dps * Step);
 		if (!IsValid(A) || A->IsActorBeingDestroyed())
 		{
@@ -1897,6 +1928,70 @@ UArenaWeaponComponent::FHudState UArenaWeaponComponent::BuildHudState() const
 	{
 		H.Bar = S.Spin;
 		H.BarLabel = S.Spin >= 0.99f ? TEXT("MAX SPIN") : TEXT("SPIN");
+	}
+
+	// ---- Meter under the player: only while something is happening ----
+	H.MeterFrac = H.Bar;
+	H.MeterColor = FLinearColor(0.92f, 0.92f, 0.92f);
+	switch (St.Reload)
+	{
+	case EArenaReloadStyle::Magazine:
+	case EArenaReloadStyle::Manual:
+	case EArenaReloadStyle::PerRound:
+		if (S.bReloading)
+		{
+			H.bMeter = true;
+			H.MeterLabel = St.Reload == EArenaReloadStyle::PerRound ? FString::Printf(TEXT("LOADING  %d / %d"), S.Ammo, St.Mag) : TEXT("RELOAD");
+			if (S.Type == EArenaWeapon::AssaultRifle && !S.bActiveReloadTried)
+			{
+				H.ZoneStart = 0.42f;
+				H.ZoneEnd = 0.62f;
+				H.MeterLabel = TEXT("R IN THE GOLD ZONE");
+				if (H.Bar >= 0.42f && H.Bar <= 0.62f) H.MeterColor = Gold;
+			}
+		}
+		break;
+	case EArenaReloadStyle::Heat:
+		if (S.Heat > 1.f || S.bReloading)
+		{
+			H.bMeter = true;
+			H.MeterFrac = S.Heat / 100.f;
+			H.MeterLabel = S.Type == EArenaWeapon::Flamethrower ? (S.bOverheated ? TEXT("REFUELING") : TEXT("FUEL USED"))
+				: (S.bReloading ? TEXT("VENTING") : (S.bOverheated ? TEXT("OVERHEATED") : TEXT("HEAT")));
+			// White -> orange -> red as it heats up.
+			const float Hf = S.Heat / 100.f;
+			H.MeterColor = (S.bOverheated || S.bReloading) ? FLinearColor(1.f, 0.15f, 0.1f)
+				: FLinearColor::LerpUsingHSV(FLinearColor(0.92f, 0.92f, 0.92f), FLinearColor(1.f, 0.35f, 0.1f), FMath::Clamp((Hf - 0.4f) / 0.5f, 0.f, 1.f));
+		}
+		break;
+	case EArenaReloadStyle::Recharge:
+		if (bCharging || S.Ammo < St.Mag)
+		{
+			H.bMeter = true;
+			H.MeterLabel = bCharging ? (H.Bar >= 1.f ? TEXT("READY") : TEXT("CHARGING")) : FString::Printf(TEXT("CELL %d / %d"), S.Ammo, St.Mag);
+			if (bCharging && H.Bar >= 1.f) H.MeterColor = FLinearColor(0.35f, 1.f, 0.95f);
+		}
+		break;
+	case EArenaReloadStyle::None:
+		if (bCharging)
+		{
+			H.bMeter = true;
+			H.MeterLabel = H.Bar >= 1.f ? TEXT("GROUND SLAM") : TEXT("CHARGE");
+			if (H.Bar >= 1.f) H.MeterColor = FLinearColor(1.f, 0.82f, 0.18f);
+		}
+		break;
+	}
+	if (S.Type == EArenaWeapon::Minigun && !S.bReloading && S.Spin > 0.02f)
+	{
+		H.bMeter = true;
+		H.MeterFrac = S.Spin;
+		H.MeterLabel = S.Spin >= 0.99f ? TEXT("MAX SPIN") : TEXT("SPIN");
+	}
+	if (T - FlashTime < 1.f)
+	{
+		H.Flash = FlashText;
+		H.FlashColor = FlashColor;
+		H.FlashAge = T - FlashTime;
 	}
 
 	const FArenaSlot& O = Slots[1 - ActiveSlot];
@@ -2639,6 +2734,31 @@ namespace
 	FAutoConsoleCommandWithWorldAndArgs DevHelpCmd(TEXT("Dev.Help"), TEXT("List the developer commands."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld*)
 		{
-			UE_LOG(LogArenaWeapons, Display, TEXT("Dev.NextWave | Dev.ResetWave | Dev.God [0|1] | Dev.ResetPos   (also: Arena.GiveWeapon <name>, Arena.WeaponLevel <0-10>, Arena.Giga, Arena.Armory)"));
+			UE_LOG(LogArenaWeapons, Display, TEXT("Dev.NextWave | Dev.ResetWave | Dev.God [0|1] | Dev.ResetPos | Dev.MaxHP <n>   (also: Arena.GiveWeapon <name>, Arena.WeaponLevel <0-10>, Arena.Giga, Arena.Armory)"));
+		}));
+}
+
+// ============================================================================ damage numbers (HUD overhaul)
+void UArenaWeaponComponent::AddDamageNumber(AActor* Target, float Amount, EArenaDamageKind Kind)
+{
+	if (CombatText && Target)
+	{
+		CombatText->AddNumber(Target, Target->GetActorLocation() + FVector(0, 0, 90.f), Amount, Kind);
+	}
+}
+
+namespace
+{
+	FAutoConsoleCommandWithWorldAndArgs DevMaxHPCmd(TEXT("Dev.MaxHP"),
+		TEXT("Dev.MaxHP <amount>: set max HP and heal to full (testing the HP bar, balance)."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* InWorld)
+		{
+			UArenaWeaponComponent* W = FindWeapons(InWorld);
+			AActor* Player = W ? W->GetOwner() : nullptr;
+			if (!Player || Args.Num() == 0) return;
+			const float Max = FMath::Clamp(FCString::Atof(*Args[0]), 1.f, 9999.f);
+			SetFloatProp(Player, TEXT("MaxHealth"), Max);
+			SetFloatProp(Player, TEXT("Health"), Max);
+			DevToast(Player->GetWorld(), FString::Printf(TEXT("MAX HP %d"), FMath::RoundToInt(Max)));
 		}));
 }

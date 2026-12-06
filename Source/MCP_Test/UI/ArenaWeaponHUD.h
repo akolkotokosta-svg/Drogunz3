@@ -1,4 +1,5 @@
-// Weapon panel (bottom right) + toast lines (bottom centre). Built in C++, no widget asset.
+// Weapon panel (bottom right) + message lines (upper centre, HUD overhaul 2026-12-06). Built in C++.
+// Also drives WBP_HUD's health bar: its width follows max HP (3 px per HP) and it shows "HP / MAX".
 #pragma once
 
 #include "CoreMinimal.h"
@@ -9,6 +10,7 @@
 class UTextBlock;
 class UProgressBar;
 class UCanvasPanel;
+class UBorder;
 
 UCLASS(NotBlueprintable)
 class MCP_TEST_API UArenaWeaponHUD : public UUserWidget
@@ -37,6 +39,12 @@ private:
 	UPROPERTY() TObjectPtr<UProgressBar> XPBar;
 	UPROPERTY() TObjectPtr<UTextBlock> PromptText;
 	UPROPERTY() TObjectPtr<UTextBlock> ToastTexts[3];
+	UPROPERTY() TObjectPtr<UBorder> ToastBoxes[3];
 
 	float ToastTimes[3] = { 0.f, 0.f, 0.f };
+
+	// HP bar overhaul: WBP_HUD's HealthBar grows with max HP and gets "HP / MAX" on it.
+	void UpdateHealthBar(float Dt);
+	UPROPERTY() TObjectPtr<UTextBlock> HPText;
+	float HPBarWidth = -1.f;
 };
