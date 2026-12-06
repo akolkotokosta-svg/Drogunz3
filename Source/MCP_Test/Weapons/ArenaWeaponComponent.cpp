@@ -25,6 +25,8 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/DamageType.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerStart.h"
+#include "Containers/Ticker.h"
 #include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "NiagaraFunctionLibrary.h"
@@ -2453,5 +2455,190 @@ namespace
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
 		{
 			if (UArenaWeaponComponent* W = FindWeapons(World)) UE_LOG(LogArenaWeapons, Log, TEXT("%s"), *W->DebugDescribe());
+		}));
+}
+
+// ============================================================================ developer commands (2026-12-06)
+// For bug hunting, in the editor and in packaged Development builds (open the console with ~):
+//   Dev.NextWave    clear the current wave now (enemies removed quietly: no kills, no shards)
+//   Dev.ResetWave   remove the enemies and restart the current wave from zero
+//   Dev.God [0|1]   invulnerability on / off (no argument = toggle); turning it on heals to full
+//   Dev.ResetPos    put the player back in the middle of the current room
+//   Dev.Help        list these
+namespace
+{
+	AActor* FindDirector(UWorld* World)
+	{
+		UClass* Cls = LoadClass<AActor>(nullptr, TEXT("/Game/Arena/Blueprints/Endless/BP_EndlessDirector.BP_EndlessDirector_C"));
+		return (World && Cls) ? UGameplayStatics::GetActorOfClass(World, Cls) : nullptr;
+	}
+
+	void SetIntProp(UObject* Obj, FName Name, int32 Value)
+	{
+		if (FIntProperty* P = Obj ? CastField<FIntProperty>(Obj->GetClass()->FindPropertyByName(Name)) : nullptr)
+		{
+			P->SetPropertyValue_InContainer(Obj, Value);
+		}
+	}
+
+	int32 GetIntProp(const UObject* Obj, FName Name)
+	{
+		const FIntProperty* P = Obj ? CastField<FIntProperty>(Obj->GetClass()->FindPropertyByName(Name)) : nullptr;
+		return P ? P->GetPropertyValue_InContainer(Obj) : 0;
+	}
+
+	void SetBoolProp(UObject* Obj, FName Name, bool bValue)
+	{
+		if (FBoolProperty* P = Obj ? CastField<FBoolProperty>(Obj->GetClass()->FindPropertyByName(Name)) : nullptr)
+		{
+			P->SetPropertyValue_InContainer(Obj, bValue);
+		}
+	}
+
+	/** Removes every enemy without killing it (the run doesn't count kills or pay shards for these). */
+	int32 RemoveEnemies(UWorld* World)
+	{
+		UClass* EnemyCls = LoadClass<APawn>(nullptr, TEXT("/Game/Arena/Blueprints/BP_Enemy.BP_Enemy_C"));
+		int32 N = 0;
+		if (!World || !EnemyCls) return 0;
+		for (TActorIterator<APawn> It(World, EnemyCls); It; ++It)
+		{
+			if (!It->IsActorBeingDestroyed())
+			{
+				It->Destroy();
+				++N;
+			}
+		}
+		return N;
+	}
+
+	void DevToast(UWorld* World, const FString& Text)
+	{
+		UE_LOG(LogArenaWeapons, Log, TEXT("DEV: %s"), *Text);
+		if (UArenaWeaponComponent* W = FindWeapons(World)) W->ShowToast(TEXT("DEV: ") + Text, FLinearColor::White);
+	}
+
+	/** The game world: the given one, or the Play-in-Editor world when typed in the editor's console. */
+	UWorld* GameWorld(UWorld* World)
+	{
+		if (UArenaWeaponComponent* W = FindWeapons(World)) return W->GetWorld();
+		return World;
+	}
+
+	FAutoConsoleCommandWithWorldAndArgs DevNextWaveCmd(TEXT("Dev.NextWave"),
+		TEXT("Clear the current wave now (enemies removed quietly: no kills, no shards)."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* InWorld)
+		{
+			UWorld* World = GameWorld(InWorld);
+			AActor* Dir = FindDirector(World);
+			if (!Dir) { UE_LOG(LogArenaWeapons, Warning, TEXT("DEV: no Endless director in this level.")); return; }
+			// Nothing left to spawn: the director's own SpawnTick sees an empty, fully spawned wave and runs
+			// OnWaveCleared (next wave, upgrade cards, boss reward, room change: the normal flow).
+			// Spawn markers already placed still drop enemies for a moment, so keep clearing every frame
+			// until the director reports the wave cleared (at most 4 s).
+			TWeakObjectPtr<AActor> WeakDir = Dir;
+			TWeakObjectPtr<UWorld> WeakWorld = World;
+			const double Until = FPlatformTime::Seconds() + 4.0;
+			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakDir, WeakWorld, Until](float)
+			{
+				AActor* D = WeakDir.Get();
+				UWorld* Wd = WeakWorld.Get();
+				if (!D || !Wd || FPlatformTime::Seconds() > Until) return false;
+				RemoveEnemies(Wd);
+				SetIntProp(D, TEXT("Pending"), 0);
+				SetIntProp(D, TEXT("Spawned"), FMath::Max(GetIntProp(D, TEXT("Spawned")), GetIntProp(D, TEXT("ToSpawn"))));
+				const FBoolProperty* B = CastField<FBoolProperty>(D->GetClass()->FindPropertyByName(TEXT("bBetweenWaves")));
+				return !(B && B->GetPropertyValue_InContainer(D)); // stop once the wave counts as cleared
+			}));
+			DevToast(World, TEXT("NEXT WAVE"));
+		}));
+
+	FAutoConsoleCommandWithWorldAndArgs DevResetWaveCmd(TEXT("Dev.ResetWave"),
+		TEXT("Remove the enemies and restart the current wave from zero."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* InWorld)
+		{
+			UWorld* World = GameWorld(InWorld);
+			AActor* Dir = FindDirector(World);
+			if (!Dir) { UE_LOG(LogArenaWeapons, Warning, TEXT("DEV: no Endless director in this level.")); return; }
+			RemoveEnemies(World);
+			SetIntProp(Dir, TEXT("Pending"), 0);
+			SetIntProp(Dir, TEXT("Spawned"), 0);
+			SetBoolProp(Dir, TEXT("bBetweenWaves"), false);
+			DevToast(World, FString::Printf(TEXT("WAVE %d RESTARTED"), GetIntProp(Dir, TEXT("Wave"))));
+		}));
+
+	FAutoConsoleCommandWithWorldAndArgs DevGodCmd(TEXT("Dev.God"),
+		TEXT("Dev.God [0|1]: invulnerability on / off (no argument = toggle). Turning it on heals to full."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* InWorld)
+		{
+			UArenaWeaponComponent* W = FindWeapons(InWorld);
+			AActor* Player = W ? W->GetOwner() : nullptr;
+			if (!Player) return;
+			// The player Blueprint ignores damage while (Now - LastHitTime) < InvulnTime.
+			const bool bWasOn = GetFloatProp(Player, TEXT("InvulnTime"), 0.6f) > 1000.f;
+			const bool bOn = Args.Num() > 0 ? Args[0] != TEXT("0") : !bWasOn;
+			if (bOn)
+			{
+				SetFloatProp(Player, TEXT("InvulnTime"), 1.0e7f);
+				SetFloatProp(Player, TEXT("LastHitTime"), Player->GetWorld()->GetTimeSeconds());
+				SetFloatProp(Player, TEXT("Health"), GetFloatProp(Player, TEXT("MaxHealth"), 100.f));
+			}
+			else
+			{
+				SetFloatProp(Player, TEXT("InvulnTime"), 0.6f);
+				SetFloatProp(Player, TEXT("LastHitTime"), -100.f);
+			}
+			DevToast(Player->GetWorld(), bOn ? TEXT("GOD MODE ON") : TEXT("GOD MODE OFF"));
+		}));
+
+	FAutoConsoleCommandWithWorldAndArgs DevResetPosCmd(TEXT("Dev.ResetPos"),
+		TEXT("Put the player back in the middle of the current room."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* InWorld)
+		{
+			UArenaWeaponComponent* W = FindWeapons(InWorld);
+			ACharacter* Player = W ? Cast<ACharacter>(W->GetOwner()) : nullptr;
+			if (!Player) return;
+			UWorld* World = Player->GetWorld();
+			FVector Target = Player->GetActorLocation();
+			bool bFound = false;
+			if (AActor* Dir = FindDirector(World))
+			{
+				if (const FStructProperty* P = CastField<FStructProperty>(Dir->GetClass()->FindPropertyByName(TEXT("RoomCenter"))))
+				{
+					if (P->Struct == TBaseStructure<FVector>::Get())
+					{
+						Target = *P->ContainerPtrToValuePtr<FVector>(Dir);
+						bFound = true;
+					}
+				}
+			}
+			if (!bFound)
+			{
+				if (AActor* Start = UGameplayStatics::GetActorOfClass(World, APlayerStart::StaticClass()))
+				{
+					Target = Start->GetActorLocation();
+					bFound = true;
+				}
+			}
+			if (!bFound) return;
+			// Stand on the floor: trace down for it, then keep the capsule half height above it.
+			const float Half = Player->GetCapsuleComponent() ? Player->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.f;
+			FHitResult Hit;
+			FCollisionQueryParams Q(TEXT("DevResetPos"), false, Player);
+			// Start just above floor level (the arena has an invisible ceiling blocker higher up).
+			if (World->LineTraceSingleByChannel(Hit, Target + FVector(0, 0, 150.f), Target - FVector(0, 0, 3000.f), ECC_WorldStatic, Q))
+			{
+				Target.Z = Hit.ImpactPoint.Z;
+			}
+			Target.Z += Half + 5.f;
+			Player->TeleportTo(Target, Player->GetActorRotation(), false, true);
+			if (Player->GetCharacterMovement()) Player->GetCharacterMovement()->StopMovementImmediately();
+			DevToast(World, TEXT("POSITION RESET"));
+		}));
+
+	FAutoConsoleCommandWithWorldAndArgs DevHelpCmd(TEXT("Dev.Help"), TEXT("List the developer commands."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld*)
+		{
+			UE_LOG(LogArenaWeapons, Display, TEXT("Dev.NextWave | Dev.ResetWave | Dev.God [0|1] | Dev.ResetPos   (also: Arena.GiveWeapon <name>, Arena.WeaponLevel <0-10>, Arena.Giga, Arena.Armory)"));
 		}));
 }
