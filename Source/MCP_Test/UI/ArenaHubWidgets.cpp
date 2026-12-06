@@ -88,6 +88,7 @@ void UArenaHubWidget::NativeConstruct()
 {
 	Super::NativeConstruct();
 	PlayButton->OnClicked.AddUniqueDynamic(this, &UArenaHubWidget::OnPlay);
+	if (MapButton) MapButton->OnClicked.AddUniqueDynamic(this, &UArenaHubWidget::OnMapButton);
 	BackButton->OnClicked.AddUniqueDynamic(this, &UArenaHubWidget::OnBack);
 	ArmoryTab->OnClicked.AddUniqueDynamic(this, &UArenaHubWidget::OnArmoryTab);
 	UpgradesTab->OnClicked.AddUniqueDynamic(this, &UArenaHubWidget::OnUpgradesTab);
@@ -238,6 +239,7 @@ void UArenaHubWidget::RefreshAll()
 {
 	UArenaProgressionSubsystem* P = Progression();
 	if (!P) return;
+	RefreshMap();
 
 	ShardsText->SetText(FText::FromString(FString::Printf(TEXT("%d SHARDS"), P->GetShards())));
 	for (UArenaWeaponCardWidget* Card : Cards)
@@ -404,7 +406,10 @@ void UArenaHubWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 		HandleCard(PendingKind, PendingIndex, bPendingAction);
 		break;
 	case EPending::Play:
-		UGameplayStatics::OpenLevel(this, EndlessMap);
+		{
+			const UArenaProgressionSubsystem* Prog = Progression();
+			UGameplayStatics::OpenLevel(this, Prog ? UArenaProgressionSubsystem::LevelMap(Prog->GetSelectedLevel()) : EndlessMap);
+		}
 		break;
 	case EPending::Back:
 	{
@@ -431,4 +436,42 @@ void UArenaHubWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 	default:
 		break;
 	}
+}
+
+// ============================================================================ level picker (2026-12-06)
+void UArenaHubWidget::OnMapButton()
+{
+	UArenaProgressionSubsystem* P = Progression();
+	if (!P) return;
+	const FName Dunes = UArenaProgressionSubsystem::LevelDunes;
+	const FName Facility = UArenaProgressionSubsystem::LevelFacility;
+	if (!P->IsLevelUnlocked(Dunes))
+	{
+		if (P->TryUnlockLevel(Dunes))
+		{
+			P->SelectLevel(Dunes);
+			Message(TEXT("THE DUNES unlocked"), FLinearColor(1.f, 0.82f, 0.2f));
+		}
+		else
+		{
+			Message(FString::Printf(TEXT("THE DUNES: %d shards, or reach floor 4"), UArenaProgressionSubsystem::DunesCost), FLinearColor(0.9f, 0.3f, 0.25f));
+		}
+	}
+	else
+	{
+		P->SelectLevel(P->GetSelectedLevel() == Dunes ? Facility : Dunes);
+	}
+	RefreshMap();
+	RefreshAll();
+}
+
+void UArenaHubWidget::RefreshMap()
+{
+	const UArenaProgressionSubsystem* P = Progression();
+	if (!MapText || !P) return;
+	const FName Dunes = UArenaProgressionSubsystem::LevelDunes;
+	const FString Text = P->IsLevelUnlocked(Dunes)
+		? FString::Printf(TEXT("LEVEL: %s  >"), *UArenaProgressionSubsystem::LevelDisplayName(P->GetSelectedLevel()))
+		: FString::Printf(TEXT("THE DUNES  -  UNLOCK %d"), UArenaProgressionSubsystem::DunesCost);
+	MapText->SetText(FText::FromString(Text));
 }

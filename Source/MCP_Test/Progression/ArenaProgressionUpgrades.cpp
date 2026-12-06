@@ -544,3 +544,26 @@ namespace
 		TEXT("Drogunz.RevokePerk <index|all>: remove a permanent perk (testing cleanup)"),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) { SetPerk(Args, World, false); }));
 }
+
+namespace
+{
+	FAutoConsoleCommandWithWorldAndArgs DevUnlockDunesCmd(TEXT("Dev.UnlockDunes"),
+		TEXT("Dev.UnlockDunes [0]: unlock THE DUNES level (0 = lock it again, for testing)."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			UArenaProgressionSubsystem* P = nullptr;
+			UArenaProfileSave* Save = TestProfile(World, P);
+			if (!Save || !P) return;
+			if (Args.Num() > 0 && Args[0] == TEXT("0"))
+			{
+				Save->UnlockedLevels.Remove(UArenaProgressionSubsystem::LevelDunes);
+				if (Save->SelectedLevel == UArenaProgressionSubsystem::LevelDunes) Save->SelectedLevel = NAME_None;
+				UGameplayStatics::SaveGameToSlot(Save, TEXT("DrogunzProfile"), 0);
+				UE_LOG(LogArenaWeapons, Log, TEXT("DEV: THE DUNES locked again."));
+				return;
+			}
+			P->GrantLevel(UArenaProgressionSubsystem::LevelDunes, false);
+			P->SelectLevel(UArenaProgressionSubsystem::LevelDunes);
+			UE_LOG(LogArenaWeapons, Log, TEXT("DEV: THE DUNES unlocked and selected."));
+		}));
+}

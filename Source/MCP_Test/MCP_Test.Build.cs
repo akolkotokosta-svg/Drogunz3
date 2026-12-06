@@ -10,7 +10,7 @@ public class MCP_Test : ModuleRules
 		// merge files and make those names collide, so compile every file on its own.
 		bUseUnity = false;
 		PublicDependencyModuleNames.AddRange(new string[] {
-			"Core", "CoreUObject", "Engine", "InputCore", "UMG", "Slate", "SlateCore", "Niagara"
+			"Core", "CoreUObject", "Engine", "InputCore", "UMG", "Slate", "SlateCore", "Niagara", "ProceduralMeshComponent"
 		});
 	}
 }

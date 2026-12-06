@@ -279,3 +279,21 @@ namespace
 			if (P && bOk) UE_LOG(LogArenaWeapons, Log, TEXT("Select %s: %s"), *Args[0], P->SelectStartingWeapon(W) ? TEXT("OK") : TEXT("refused (locked)"));
 		}));
 }
+
+// Dev.Shards <delta> (2026-12-06): add or remove shards (e.g. undo shards picked up while testing).
+namespace
+{
+	FAutoConsoleCommandWithWorldAndArgs DevShardsCmd(TEXT("Dev.Shards"),
+		TEXT("Dev.Shards <delta>: add shards, or remove them with a minus (Dev.Shards -30)."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			UGameInstance* GI = World ? World->GetGameInstance() : nullptr;
+			UObject* Save = GI ? CallReturningObject(GI, TEXT("GetSave")) : nullptr;
+			FIntProperty* Prop = Save ? CastField<FIntProperty>(Save->GetClass()->FindPropertyByName(TEXT("Shards"))) : nullptr;
+			if (!Prop || Args.Num() == 0) return;
+			const int32 Now = FMath::Max(0, Prop->GetPropertyValue_InContainer(Save) + FCString::Atoi(*Args[0]));
+			Prop->SetPropertyValue_InContainer(Save, Now);
+			if (UFunction* SaveNow = GI->FindFunction(TEXT("SaveNow"))) GI->ProcessEvent(SaveNow, nullptr);
+			UE_LOG(LogArenaWeapons, Log, TEXT("DEV: shards now %d."), Now);
+		}));
+}

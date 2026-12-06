@@ -410,6 +410,11 @@ void UArenaProgressionSubsystem::CheckMilestones()
 	{
 		return;
 	}
+	// DUNES unlocks for free the first time a run reaches floor 4 (or for shards in the hub).
+	if (Run.Floor >= 4 && !IsLevelUnlocked(LevelDunes))
+	{
+		GrantLevel(LevelDunes, true);
+	}
 	const FArenaRecords& R = Profile->Records;
 	for (const FMilestoneDef& M : MilestoneDefs())
 	{
@@ -684,5 +689,92 @@ namespace
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
 		{
 			if (UArenaProgressionSubsystem* P = FindProgression(World)) UE_LOG(LogArenaWeapons, Log, TEXT("%s"), *P->GetRunSummaryText());
+		}));
+}
+
+// ============================================================================ levels (2026-12-06)
+const FName UArenaProgressionSubsystem::LevelFacility(TEXT("Facility"));
+const FName UArenaProgressionSubsystem::LevelDunes(TEXT("Dunes"));
+
+bool UArenaProgressionSubsystem::IsLevelUnlocked(FName Level) const
+{
+	return Level == LevelFacility || (Profile && Profile->UnlockedLevels.Contains(Level));
+}
+
+void UArenaProgressionSubsystem::GrantLevel(FName Level, bool bAnnounce)
+{
+	if (!Profile || IsLevelUnlocked(Level)) return;
+	Profile->UnlockedLevels.AddUnique(Level);
+	SaveProfile();
+	if (bAnnounce) Toast(FString::Printf(TEXT("NEW LEVEL UNLOCKED: %s"), *LevelDisplayName(Level)), FLinearColor(1.f, 0.82f, 0.2f));
+}
+
+bool UArenaProgressionSubsystem::TryUnlockLevel(FName Level)
+{
+	if (IsLevelUnlocked(Level)) return true;
+	if (Level != LevelDunes || !SpendShards(DunesCost)) return false;
+	GrantLevel(Level, false);
+	return true;
+}
+
+bool UArenaProgressionSubsystem::SelectLevel(FName Level)
+{
+	if (!Profile || !IsLevelUnlocked(Level)) return false;
+	Profile->SelectedLevel = Level;
+	SaveProfile();
+	return true;
+}
+
+FName UArenaProgressionSubsystem::GetSelectedLevel() const
+{
+	return Profile && IsLevelUnlocked(Profile->SelectedLevel) ? Profile->SelectedLevel : LevelFacility;
+}
+
+FName UArenaProgressionSubsystem::LevelMap(FName Level)
+{
+	return Level == LevelDunes ? FName(TEXT("Desert_Main")) : FName(TEXT("Endless_Main"));
+}
+
+FString UArenaProgressionSubsystem::LevelDisplayName(FName Level)
+{
+	return Level == LevelDunes ? TEXT("THE DUNES") : TEXT("THE FACILITY");
+}
+
+// Drogunz.RemoveRunAt <index> (2026-12-06): like RemoveLastRun, but for any entry (0 = newest), so a
+// test run can be undone without touching newer real runs. Also lists the history with no argument.
+namespace
+{
+	FAutoConsoleCommandWithWorldAndArgs RemoveRunAtCmd(
+		TEXT("Drogunz.RemoveRunAt"), TEXT("Drogunz.RemoveRunAt <index>: remove one run (0 = newest) from Run History and the totals; no index lists the runs"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			UArenaProgressionSubsystem* P = FindProgression(World);
+			const FObjectPropertyBase* Prop = P ? CastField<FObjectPropertyBase>(P->GetClass()->FindPropertyByName(TEXT("Profile"))) : nullptr;
+			UArenaProfileSave* Save = Prop ? Cast<UArenaProfileSave>(Prop->GetObjectPropertyValue_InContainer(P)) : nullptr;
+			if (!Save) return;
+			if (Args.Num() == 0)
+			{
+				for (int32 i = 0; i < Save->History.Num(); ++i)
+				{
+					const FArenaRunRecord& R = Save->History[i];
+					UE_LOG(LogArenaWeapons, Log, TEXT("Run %d: %s %s floor %d, %d kills, %d shards, %.0f s"), i,
+						*R.When.ToString(TEXT("%m-%d %H:%M")), *R.EndReason, R.Floor, R.Kills, R.Shards, R.Seconds);
+				}
+				return;
+			}
+			const int32 Index = FCString::Atoi(*Args[0]);
+			if (!Save->History.IsValidIndex(Index)) return;
+			const FArenaRunRecord Run = Save->History[Index];
+			Save->History.RemoveAt(Index);
+			FArenaRecords& R = Save->Records;
+			R.TotalRuns = FMath::Max(0, R.TotalRuns - 1);
+			R.TotalKills = FMath::Max(0, R.TotalKills - Run.Kills);
+			R.TotalEliteKills = FMath::Max(0, R.TotalEliteKills - Run.EliteKills);
+			R.TotalBossKills = FMath::Max(0, R.TotalBossKills - Run.BossKills);
+			R.TotalShardsEarned = FMath::Max(0, R.TotalShardsEarned - Run.Shards);
+			R.TotalSeconds = FMath::Max(0.f, R.TotalSeconds - Run.Seconds);
+			UGameplayStatics::SaveGameToSlot(Save, ProfileSlot, 0);
+			UE_LOG(LogArenaWeapons, Log, TEXT("Removed run %d (%s, floor %d, %d kills). Runs now %d."),
+				Index, *Run.When.ToString(TEXT("%m-%d %H:%M")), Run.Floor, Run.Kills, R.TotalRuns);
 		}));
 }

@@ -76,6 +76,10 @@ public:
 	/** Starting weapon for the next Endless run. */
 	UPROPERTY(SaveGame) FName SelectedWeapon;
 
+	/** Unlocked Endless levels besides FACILITY (e.g. "Dunes"), and the one picked in the hub (2026-12-06). */
+	UPROPERTY(SaveGame) TArray<FName> UnlockedLevels;
+	UPROPERTY(SaveGame) FName SelectedLevel;
+
 	// Stage 4: starting upgrades (level per EArenaStartUpgrade), the 3 equipped ones, and bought boosts.
 	UPROPERTY(SaveGame) bool bImportedUpgrades = false;
 	UPROPERTY(SaveGame) TArray<int32> UpgradeLevels;

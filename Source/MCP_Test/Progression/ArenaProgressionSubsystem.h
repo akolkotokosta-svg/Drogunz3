@@ -125,6 +125,30 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Drogunz|Upgrades")
 	bool TryBuyBoost(EArenaBoost Boost);
 
+	// ---- Levels (2026-12-06): FACILITY (Endless_Main) and DUNES (Desert_Main) ----
+	static const FName LevelFacility;
+	static const FName LevelDunes;
+	static constexpr int32 DunesCost = 400;
+
+	UFUNCTION(BlueprintPure, Category = "Drogunz|Levels")
+	bool IsLevelUnlocked(FName Level) const;
+
+	/** Buys a level with shards. True if it is (now) unlocked. */
+	UFUNCTION(BlueprintCallable, Category = "Drogunz|Levels")
+	bool TryUnlockLevel(FName Level);
+
+	UFUNCTION(BlueprintCallable, Category = "Drogunz|Levels")
+	bool SelectLevel(FName Level);
+
+	UFUNCTION(BlueprintPure, Category = "Drogunz|Levels")
+	FName GetSelectedLevel() const;
+
+	/** Map to open for a level ("Endless_Main" / "Desert_Main"). */
+	static FName LevelMap(FName Level);
+	static FString LevelDisplayName(FName Level);
+	/** Unlock without paying (milestone, dev command). */
+	void GrantLevel(FName Level, bool bAnnounce);
+
 	// ---- Permanent perks (Shard Shop, 2026-12-06) ----
 	UFUNCTION(BlueprintPure, Category = "Drogunz|Upgrades")
 	TArray<FArenaPerkInfo> GetPerks() const;

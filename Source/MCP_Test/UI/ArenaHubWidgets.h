@@ -98,6 +98,9 @@ protected:
 	UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> ShardsText;
 	UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> MessageText;
 	UPROPERTY(meta = (BindWidget)) TObjectPtr<UButton> PlayButton;
+	/** Level picker next to PLAY (2026-12-06): FACILITY / DUNES, or buys DUNES. */
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButton> MapButton;
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UTextBlock> MapText;
 	UPROPERTY(meta = (BindWidget)) TObjectPtr<UButton> BackButton;
 	UPROPERTY(meta = (BindWidget)) TObjectPtr<UButton> ArmoryTab;
 	UPROPERTY(meta = (BindWidget)) TObjectPtr<UButton> UpgradesTab;
@@ -119,6 +122,8 @@ protected:
 
 private:
 	UFUNCTION() void OnPlay();
+	UFUNCTION() void OnMapButton();
+	void RefreshMap();
 	UFUNCTION() void OnBack();
 	UFUNCTION() void OnArmoryTab();
 	UFUNCTION() void OnUpgradesTab();

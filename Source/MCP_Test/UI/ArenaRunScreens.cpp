@@ -218,7 +218,9 @@ void UArenaRunResultsWidget::NativeTick(const FGeometry& MyGeometry, float InDel
 
 void UArenaRunResultsWidget::OnRetry()
 {
-	PendingMap = EndlessMap;
+	// Restart the level you died in (FACILITY or DUNES).
+	const FString Current = UGameplayStatics::GetCurrentLevelName(this, true);
+	PendingMap = Current.IsEmpty() ? EndlessMap : FName(*Current);
 }
 
 void UArenaRunResultsWidget::OnMenu()
