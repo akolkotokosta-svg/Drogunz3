@@ -182,7 +182,7 @@ void UArenaRunResultsWidget::NativeConstruct()
 	}
 	if (!R.StartWeapon.IsEmpty()) Details += FString::Printf(TEXT("Started with %s"), *R.StartWeapon);
 	if (!R.EndWeapons.IsEmpty()) Details += FString::Printf(TEXT("  -  ended with %s"), *R.EndWeapons);
-	if (R.Milestones.Num() > 0) Details += TEXT("\nMilestones: ") + FString::Join(R.Milestones, TEXT(", "));
+	if (R.Milestones.Num() > 0) Details += FString::Printf(TEXT("\n%d milestones reached"), R.Milestones.Num());
 	SetText(DetailsText, Details);
 
 	if (RecordsText)

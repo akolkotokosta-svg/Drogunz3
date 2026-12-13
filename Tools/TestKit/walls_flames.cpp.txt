@@ -1,0 +1,56 @@
+// TEMPORARY test: -herotest
+#include "CoreMinimal.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
+#include "Containers/Ticker.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "Engine/PointLight.h"
+#include "Components/PointLightComponent.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Paths.h"
+#include "Misc/App.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInterface.h"
+#include "UnrealClient.h"
+static struct FHeroTest
+{
+	float T = 0; TWeakObjectPtr<ACameraActor> Cam;
+	FHeroTest()
+	{
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float Dt)
+		{
+			static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("herotest"));
+			if (!bOn) return false;
+			UWorld* W = nullptr;
+			if (GEngine) for (const FWorldContext& C : GEngine->GetWorldContexts()) if (C.WorldType == EWorldType::Game) W = C.World();
+			APlayerController* PC = W ? W->GetFirstPlayerController() : nullptr;
+			ACharacter* Ch = PC ? Cast<ACharacter>(PC->GetPawn()) : nullptr;
+			if (!Ch) return true;
+			T += Dt;
+			static float R = 0; R += FApp::GetDeltaTime();
+			if (R < 12.f) return true;
+			AActor* Dir = nullptr; { TArray<AActor*> Q; UGameplayStatics::GetAllActorsOfClass(W, AActor::StaticClass(), Q); static bool bDump = false;
+				for (AActor* A : Q) { if (A->GetClass()->GetName().Contains(TEXT("BP_EndlessDirector"))) Dir = A;
+					if (!bDump && A->GetClass()->GetName().Contains(TEXT("BP_GenPiece"))) { UStaticMeshComponent* C = A->FindComponentByClass<UStaticMeshComponent>(); FVector O,E; A->GetActorBounds(false,O,E); if (E.GetMax() > 190) UE_LOG(LogTemp, Display, TEXT("SK_Hero piece %s mat %s at %s ext %s hid %d"), C && C->GetStaticMesh() ? *C->GetStaticMesh()->GetName() : TEXT("-"), C && C->GetMaterial(0) ? *C->GetMaterial(0)->GetName() : TEXT("-"), *O.ToCompactString(), *E.ToCompactString(), A->IsHidden()); } }
+				if (!bDump) { bDump = true; PC->ConsoleCommand(TEXT("Dev.God 1")); } }
+			auto Num = [&](const TCHAR* N) { if (Dir) { if (FDoubleProperty* D = FindFProperty<FDoubleProperty>(Dir->GetClass(), N)) return (float)D->GetPropertyValue_InContainer(Dir); } return 1200.f; };
+			const float HX = Num(TEXT("HalfX")), HY = Num(TEXT("HalfY"));
+			{ static float Nx = 0; static int32 Kn = 0; TArray<AActor*> Q; UGameplayStatics::GetAllActorsOfClass(W, APawn::StaticClass(), Q); const bool bKick = R > Nx; if (bKick) { Nx = R + 2.f; ++Kn; } int32 Outside = 0, All = 0;
+				for (AActor* A : Q) if (A != Ch && A->GetName().Contains(TEXT("Enemy"))) { ++All; const FVector L = A->GetActorLocation(); if (FMath::Abs(L.X - 2000) > HX || FMath::Abs(L.Y) > HY || L.Z < -100) ++Outside; ACharacter* E = Cast<ACharacter>(A); if (bKick && E) { if (Kn % 3 == 2) E->SetActorLocation(FVector(300, 200, 500)); E->LaunchCharacter(FRotator(0, Kn * 90.f + 180.f, 0).Vector() * 4000.f + FVector(0, 0, 900), true, true); } }
+				if (bKick) UE_LOG(LogTemp, Display, TEXT("SK_Hero kick %d outside now %d of %d"), Kn, Outside, All); static float Mx = 0; if (Outside && R > Mx) { Mx = R + 1; UE_LOG(LogTemp, Display, TEXT("SK_Hero OUTSIDE %d"), Outside); } }
+			struct FS { float X, Y, Yaw; }; static const FS Sh[] = { {-.85f,0,0},{.85f,-.5f,0},{0,-.85f,-90},{0,.85f,90},{-.85f,.85f,90},{.85f,.85f,0},{0,0,0},{0,0,90},{0,0,200},{.85f,0,0} };
+			const float P0 = R - 12.f; const int32 I = int32(P0 / 3.f); const float P = P0 - I * 3.f;
+			if (I >= UE_ARRAY_COUNT(Sh)) { FPlatformMisc::RequestExit(false); return false; }
+			static int32 Last = -1, Shot = -1;
+			if (I != Last) { Last = I; Ch->TeleportTo(FVector(2000 + Sh[I].X * HX, Sh[I].Y * HY, Ch->GetActorLocation().Z), Ch->GetActorRotation(), false, true); if (I == 6) PC->ConsoleCommand(TEXT("Arena.GiveWeapon Flamethrower")); UE_LOG(LogTemp, Display, TEXT("SK_Hero half %f %f cam %s %s"), HX, HY, *PC->PlayerCameraManager->GetCameraLocation().ToCompactString(), *PC->PlayerCameraManager->GetCameraRotation().ToCompactString()); }
+			PC->ConsoleCommand(FString::Printf(TEXT("Arena.Aim %f"), Sh[I].Yaw)); PC->ConsoleCommand(I >= 6 && I < 9 && P > 1.f ? TEXT("Arena.Fire 1") : TEXT("Arena.Fire 0"));
+			if (P > 2.f && Shot != I) { Shot = I; FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("%s/hero_%02d.png"), *FPaths::ProjectSavedDir(), I), true, false); }
+			return true;
+		}));
+	}
+} GHeroTest;

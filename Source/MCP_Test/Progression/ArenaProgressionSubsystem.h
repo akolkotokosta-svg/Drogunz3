@@ -15,6 +15,7 @@
 #include "ArenaProfileSave.h"
 #include "Weapons/ArenaWeaponTypes.h"
 #include "ArenaUpgradeTypes.h"
+#include "ArenaMilestones.h"
 #include "ArenaProgressionSubsystem.generated.h"
 
 /** A one-time milestone, for the hub UI. */
@@ -49,6 +50,8 @@ struct FArenaWeaponUnlockInfo
 	/** "Free", "120 shards" or the milestone text. */
 	UPROPERTY(BlueprintReadOnly) FString Requirement;
 };
+
+enum class EArenaWear : uint8;
 
 UCLASS()
 class MCP_TEST_API UArenaProgressionSubsystem : public UGameInstanceSubsystem, public FTickableGameObject
@@ -140,6 +143,8 @@ public:
 	static const FName LevelFacility;
 	static const FName LevelDunes;
 	static constexpr int32 DunesCost = 400;
+	/** THE DUNES is work in progress: closed for everyone, whatever the save says. True opens it again. */
+	static constexpr bool bDunesOpen = false;
 
 	UFUNCTION(BlueprintPure, Category = "Drogunz|Levels")
 	bool IsLevelUnlocked(FName Level) const;
@@ -160,6 +165,29 @@ public:
 	/** Unlock without paying (milestone, dev command). */
 	void GrantLevel(FName Level, bool bAnnounce);
 
+	// ---- Milestones, ranks and what they unlock (2026-12-07, ArenaMilestones.h) ----
+	void CountStat(EArenaStat Stat, double N, bool bMax);
+	/** How far a track is: lifetime total or best run, the current run included. */
+	double TrackValue(const FArenaTrack& T) const;
+	bool IsClaimed(FName Id) const;
+	bool IsNewMilestone(FName Id) const;
+	int32 CountNewMilestones() const;
+	void ClearNewMilestones();
+	int32 CountClaimed() const;
+	int32 GetRank() const;
+	/** The goal that still has to be reached, empty when unlocked. */
+	FString LockText(EArenaUnlock Kind, int32 Index) const;
+	static FString ItemName(EArenaUnlock Kind, int32 Index);
+	// ---- Cosmetics (ArenaCosmetics.h) ----
+	FName Equipped(EArenaWear W) const;
+	void Equip(EArenaWear W, FName Id);
+	/** Effect step shown on a weapon: 0 none .. 3, never more than unlocked. */
+	int32 GunStyle(EArenaWeapon W) const;
+	void SetGunStyle(EArenaWeapon W, int32 Step);
+	int32 SlotCount() const;
+	int32 UpgradeCap() const;
+	int32 GrowthCap() const;
+
 	// ---- Permanent perks (Shard Shop, 2026-12-06) ----
 	UFUNCTION(BlueprintPure, Category = "Drogunz|Upgrades")
 	TArray<FArenaPerkInfo> GetPerks() const;
@@ -168,6 +196,14 @@ public:
 	bool TryBuyPerk(EArenaPerk Perk);
 
 	bool HasPerk(EArenaPerk Perk) const;
+
+	// ---- Legacy (no limit) and shards spent inside a run (2026-12-07) ----
+	int32 LegacyLevel(EArenaLegacy L) const;
+	FArenaLegacyInfo GetLegacy(EArenaLegacy L) const;
+	bool TryBuyLegacy(EArenaLegacy L);
+	/** Pays with shards during a run (card and armory rerolls) and refreshes the HUD. */
+	static bool SpendInRun(const UObject* Context, int32 Amount);
+	bool IsWeaponMastered(EArenaWeapon Weapon) const;
 
 	// Debug
 	// ---- Stage 5: Tab overlay and results screen ----
@@ -183,15 +219,20 @@ public:
 	FString DebugDescribeWeapons() const;
 
 private:
-	struct FMilestoneDef
-	{
-		FName Id;
-		FString Text;
-		int32 Shards;
-		enum class EKind : uint8 { Floor, RunKills, TotalKills, TotalBosses, RunMinutes, TotalRuns } Kind;
-		int32 Value;
-	};
-	static const TArray<FMilestoneDef>& MilestoneDefs();
+	// Milestones (ArenaMilestones.cpp)
+	void LoadStats();
+	void StoreStats();
+	void FoldRunStats();
+	/** Pays every milestone that is reached and not paid yet. Returns the shards. */
+	int32 ClaimMilestones(bool bDuringRun);
+	void GiveShards(int32 Amount);
+	double StatTotal[(int32)EArenaStat::Count] = {};
+	double StatBest[(int32)EArenaStat::Count] = {};
+	double RunStat[(int32)EArenaStat::Count] = {};
+	int32 RunStreak = 0;
+	bool bRoomHurt = false;
+	TArray<double> RecentKills;
+	float ClaimTimer = 0.f;
 
 	struct FWeaponUnlockDef
 	{
@@ -201,6 +242,8 @@ private:
 	};
 	static const TArray<FWeaponUnlockDef>& WeaponUnlockDefs();
 	void CheckWeaponUnlocks(bool bAnnounce);
+	/** Mastery 20 with a weapon unlocks the next starting weapon for good. */
+	void CheckMasteredWeapons();
 	bool SpendShards(int32 Amount);
 
 	struct FUpgradeDef
@@ -213,7 +256,7 @@ private:
 		FName LegacyProp; // BP_ArenaSave field imported once
 	};
 	static const TArray<FUpgradeDef>& UpgradeDefs();
-	static int32 UpgradeCost(int32 CurrentLevel);
+	int32 UpgradeCost(int32 CurrentLevel) const;
 	static constexpr int32 MaxUpgradeLevel = 5;
 	static constexpr int32 MaxGrowthSteps = 5;
 	struct FBoostDef { FString Name; FString Desc; int32 Cost; };
@@ -221,6 +264,11 @@ private:
 	static const TArray<FBoostDef>& PerkDefs();
 	/** Boosts and perks for the weapon component (run start). */
 	void ApplyRunMods(APawn* Pawn);
+	FArenaRunMods BuildRunMods() const;
+	/** Upgrades grew or something was unlocked mid-run. */
+	void RefreshRunMods();
+	void GiveStartCards(APawn* Pawn);
+	int32 RevivesAllowed() const;
 
 	void EnsureUpgradeData();
 	float UpgradeValue(EArenaStartUpgrade U, int32 Steps) const;
@@ -232,7 +280,7 @@ private:
 	// Run state for stage 4
 	int32 RunGrowthSteps = 0;
 	bool RunBoosts[(int32)EArenaBoost::Count] = {};
-	bool bReviveUsed = false;
+	int32 RevivesUsed = 0;
 	bool bSecondWindUsed = false;
 	bool bUpgradesApplied = false;
 

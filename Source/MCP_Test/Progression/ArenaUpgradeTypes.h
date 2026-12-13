@@ -14,6 +14,19 @@ enum class EArenaStartUpgrade : uint8
 	Reflexes,
 	RapidHands,
 	ShardSense,
+	// 2026-12-07: unlocked by milestones
+	DeadlyAim,
+	Brutality,
+	QuickLoader,
+	BigMags,
+	BloodDrinker,
+	Resolve,
+	Scholar,
+	GigaBattery,
+	Demolition,
+	Hunter,
+	Fortune,
+	Regrowth,
 	Count UMETA(Hidden)
 };
 
@@ -35,6 +48,13 @@ enum class EArenaBoost : uint8
 	BossBounty,
 	StarterPack,
 	LuckyVariant,
+	// 2026-12-07: unlocked by milestones
+	FullDeck,
+	LegendaryStart,
+	CardShark,
+	GigaReady,
+	GlassCannon,
+	Phoenix,
 	Count UMETA(Hidden)
 };
 
@@ -49,6 +69,16 @@ enum class EArenaPerk : uint8
 	BloodPact,
 	Scavenger,
 	KeenEye,
+	// 2026-12-07: unlocked by milestones
+	FourthCard,
+	SecondChance,
+	BossHunter,
+	CardSharp,
+	FastHands,
+	ThickHide,
+	GigaBlood,
+	OpeningHand,
+	EliteBounty,
 	Count UMETA(Hidden)
 };
 
@@ -68,6 +98,8 @@ struct FArenaUpgradeInfo
 	UPROPERTY(BlueprintReadOnly) int32 NextCost = 0;
 	/** e.g. "+16 max HP at the start, +4 per floor (max +36)". */
 	UPROPERTY(BlueprintReadOnly) FString ValueText;
+	/** Milestone that unlocks it, empty when it can be bought. */
+	UPROPERTY(BlueprintReadOnly) FString Locked;
 };
 
 /** A one-run boost as the Shard Shop shows it. */
@@ -82,6 +114,8 @@ struct FArenaBoostInfo
 	UPROPERTY(BlueprintReadOnly) int32 Cost = 0;
 	/** Bought and waiting for the next Endless run. */
 	UPROPERTY(BlueprintReadOnly) bool bReady = false;
+	/** Milestone that unlocks it, empty when it can be bought. */
+	UPROPERTY(BlueprintReadOnly) FString Locked;
 };
 
 /** A permanent perk as the Shard Shop shows it. */
@@ -95,4 +129,17 @@ struct FArenaPerkInfo
 	UPROPERTY(BlueprintReadOnly) FString Description;
 	UPROPERTY(BlueprintReadOnly) int32 Cost = 0;
 	UPROPERTY(BlueprintReadOnly) bool bOwned = false;
+	/** Milestone that unlocks it, empty when it can be bought. */
+	UPROPERTY(BlueprintReadOnly) FString Locked;
+};
+
+/** Legacy: shop levels without a limit, so shards always have a use (2026-12-07). */
+enum class EArenaLegacy : uint8 { Might, Vigor, Wisdom, Count };
+
+struct FArenaLegacyInfo
+{
+	FString Name;
+	FString Description;
+	int32 Level = 0;
+	int32 Cost = 0;
 };

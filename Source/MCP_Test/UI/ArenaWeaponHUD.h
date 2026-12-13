@@ -7,10 +7,6 @@
 #include "Weapons/ArenaWeaponComponent.h"
 #include "ArenaWeaponHUD.generated.h"
 
-class UTextBlock;
-class UProgressBar;
-class UCanvasPanel;
-class UBorder;
 
 UCLASS(NotBlueprintable)
 class MCP_TEST_API UArenaWeaponHUD : public UUserWidget
@@ -24,27 +20,21 @@ public:
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
+	virtual int32 NativePaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements,
+		int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
 
 private:
-	UTextBlock* MakeText(float Size, const FLinearColor& Color);
+	struct FToast { FString Text; FLinearColor Color; float Age; };
+	TArray<FToast> Toasts;
+	UArenaWeaponComponent::FHudState State;
+	const FSlateBrush* GunBrush = nullptr;
 
-	UPROPERTY() TObjectPtr<UTextBlock> OtherText;
-	UPROPERTY() TObjectPtr<UTextBlock> NameText;
-	UPROPERTY() TObjectPtr<UTextBlock> LevelText;
-	UPROPERTY() TObjectPtr<UTextBlock> GigaText;
-	UPROPERTY() TObjectPtr<UTextBlock> VariantText;
-	UPROPERTY() TObjectPtr<UTextBlock> AmmoText;
-	UPROPERTY() TObjectPtr<UProgressBar> Bar;
-	UPROPERTY() TObjectPtr<UTextBlock> BarLabel;
-	UPROPERTY() TObjectPtr<UProgressBar> XPBar;
-	UPROPERTY() TObjectPtr<UTextBlock> PromptText;
-	UPROPERTY() TObjectPtr<UTextBlock> ToastTexts[3];
-	UPROPERTY() TObjectPtr<UBorder> ToastBoxes[3];
-
-	float ToastTimes[3] = { 0.f, 0.f, 0.f };
-
-	// HP bar overhaul: WBP_HUD's HealthBar grows with max HP and gets "HP / MAX" on it.
-	void UpdateHealthBar(float Dt);
-	UPROPERTY() TObjectPtr<UTextBlock> HPText;
-	float HPBarWidth = -1.f;
+	float Clock = 0.f;
+	float HP = 100.f, MaxHP = 100.f, HPShown = 1.f, HPTrail = 1.f, HPWidth = -1.f, HurtAge = 9.f;
+	FString ShardsText, Wave, Place, Banner, Combo;
+	int32 EnemyCount = 0;
+	bool bBanner = false, bBoss = false;
+	float BannerAlpha = 0.f, BannerAge = 9.f, ComboAge = 9.f;
+	float BossShown = 1.f, BossTrail = 1.f, BossHurtAge = 9.f;
+	float GigaShown = 0.f;
 };

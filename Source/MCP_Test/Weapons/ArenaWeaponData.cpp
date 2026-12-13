@@ -1,6 +1,6 @@
 #include "ArenaWeaponData.h"
 
-namespace ArenaWeaponData { void ExtendMastery(TArray<FArenaWeaponDef>& T); }
+namespace ArenaWeaponData { void ExtendMastery(TArray<FArenaWeaponDef>& T); void ExtendMastery2(TArray<FArenaWeaponDef>& T); }
 
 namespace
 {
@@ -59,7 +59,7 @@ namespace
 			D.Family = EArenaWeaponFamily::Ballistic;
 			FArenaWeaponStats& S = D.Base;
 			S.Mode = EArenaFireMode::Projectile; S.Reload = EArenaReloadStyle::Magazine;
-			S.Damage = 12.f; S.Interval = 0.17f; S.Mag = 14; S.ReloadTime = 0.85f;
+			S.Damage = 13.8f; S.Interval = 0.17f; S.Mag = 14; S.ReloadTime = 0.85f;
 			S.Spread = 1.5f; S.ProjSpeed = 3000.f; S.Range = 1600.f; S.CritChance = 0.1f;
 			S.Color = FLinearColor(0.3f, 0.85f, 1.f); S.Shake = 2.5f;
 			D.Mastery = {
@@ -82,7 +82,7 @@ namespace
 			D.Family = EArenaWeaponFamily::Ballistic;
 			FArenaWeaponStats& S = D.Base;
 			S.Mode = EArenaFireMode::Projectile; S.Reload = EArenaReloadStyle::PerRound;
-			S.Damage = 36.f; S.Interval = 0.55f; S.Mag = 6; S.ReloadTime = 0.32f;
+			S.Damage = 25.9f; S.Interval = 0.55f; S.Mag = 6; S.ReloadTime = 0.32f;
 			S.Spread = 0.5f; S.ProjSpeed = 3600.f; S.Range = 2000.f;
 			S.CritChance = 0.3f; S.CritMult = 3.f; S.Knockback = 2.f; S.ProjScale = 1.3f;
 			S.Color = FLinearColor(1.f, 0.75f, 0.2f); S.Shake = 6.f;
@@ -106,7 +106,7 @@ namespace
 			D.Family = EArenaWeaponFamily::Ballistic;
 			FArenaWeaponStats& S = D.Base;
 			S.Mode = EArenaFireMode::Projectile; S.Reload = EArenaReloadStyle::Magazine;
-			S.Damage = 5.f; S.Interval = 0.05f; S.Mag = 40; S.ReloadTime = 1.25f;
+			S.Damage = 5.75f; S.Interval = 0.05f; S.Mag = 40; S.ReloadTime = 1.25f;
 			S.Spread = 5.f; S.Bloom = 9.f; S.ProjSpeed = 2600.f; S.Range = 1100.f;
 			S.Knockback = 0.3f; S.ProjScale = 0.7f;
 			S.Color = FLinearColor(0.5f, 1.f, 0.3f); S.Shake = 1.2f;
@@ -153,7 +153,7 @@ namespace
 			D.Family = EArenaWeaponFamily::Shotgun;
 			FArenaWeaponStats& S = D.Base;
 			S.Mode = EArenaFireMode::Projectile; S.Reload = EArenaReloadStyle::PerRound;
-			S.Damage = 7.f; S.Pellets = 8; S.Interval = 0.8f; S.Mag = 6; S.ReloadTime = 0.42f;
+			S.Damage = 7.7f; S.Pellets = 8; S.Interval = 0.8f; S.Mag = 6; S.ReloadTime = 0.42f;
 			S.Spread = 24.f; S.ProjSpeed = 2400.f; S.Range = 650.f; S.Knockback = 3.f; S.ProjScale = 0.8f;
 			S.Color = FLinearColor(1.f, 0.55f, 0.15f); S.Shake = 9.f;
 			D.Mastery = {
@@ -201,7 +201,7 @@ namespace
 			D.Family = EArenaWeaponFamily::Ballistic;
 			FArenaWeaponStats& S = D.Base;
 			S.Mode = EArenaFireMode::Hitscan; S.Reload = EArenaReloadStyle::Magazine;
-			S.Damage = 85.f; S.Interval = 1.1f; S.Mag = 5; S.ReloadTime = 2.1f;
+			S.Damage = 88.f; S.Interval = 1.1f; S.Mag = 5; S.ReloadTime = 2.1f;
 			S.Spread = 0.f; S.Range = 4000.f; S.Pierce = 3; S.Knockback = 2.5f; S.CritChance = 0.f;
 			S.Color = FLinearColor(0.7f, 0.9f, 1.f); S.Shake = 10.f;
 			D.Mastery = {
@@ -225,7 +225,7 @@ namespace
 			D.Family = EArenaWeaponFamily::Ballistic;
 			FArenaWeaponStats& S = D.Base;
 			S.Mode = EArenaFireMode::Projectile; S.Reload = EArenaReloadStyle::Magazine;
-			S.Damage = 7.f; S.Interval = 0.13f; S.Mag = 220; S.ReloadTime = 3.2f;
+			S.Damage = 5.46f; S.Interval = 0.13f; S.Mag = 220; S.ReloadTime = 3.2f;
 			S.Spread = 6.f; S.ProjSpeed = 2800.f; S.Range = 1300.f; S.ChargeTime = 2.2f;
 			S.MoveMult = 0.6f; S.Knockback = 0.4f; S.ProjScale = 0.8f;
 			S.Color = FLinearColor(1.f, 0.85f, 0.35f); S.Shake = 1.5f;
@@ -250,7 +250,7 @@ namespace
 			D.Family = EArenaWeaponFamily::Energy;
 			FArenaWeaponStats& S = D.Base;
 			S.Mode = EArenaFireMode::Beam; S.Reload = EArenaReloadStyle::Heat;
-			S.Damage = 6.f; S.Interval = 0.06f; S.Mag = 0; S.ReloadTime = 0.9f;
+			S.Damage = 6.9f; S.Interval = 0.06f; S.Mag = 0; S.ReloadTime = 0.9f;
 			S.Range = 1500.f; S.HeatPerShot = 2.2f; S.CoolRate = 45.f; S.Knockback = 0.f; S.CritChance = 0.f;
 			S.Color = FLinearColor(1.f, 0.1f, 0.15f); S.Shake = 0.6f;
 			D.Mastery = {
@@ -273,7 +273,7 @@ namespace
 			D.Family = EArenaWeaponFamily::Explosive;
 			FArenaWeaponStats& S = D.Base;
 			S.Mode = EArenaFireMode::Projectile; S.Reload = EArenaReloadStyle::PerRound;
-			S.Damage = 70.f; S.Radius = 300.f; S.Interval = 0.9f; S.Mag = 3; S.ReloadTime = 0.8f;
+			S.Damage = 60.f; S.Radius = 300.f; S.Interval = 0.9f; S.Mag = 3; S.ReloadTime = 0.8f;
 			S.Spread = 0.5f; S.ProjSpeed = 1500.f; S.Range = 2500.f; S.Knockback = 3.f; S.ProjScale = 1.6f;
 			S.CritChance = 0.f; S.Color = FLinearColor(1.f, 0.4f, 0.05f); S.Shake = 7.f;
 			D.Mastery = {
@@ -287,9 +287,9 @@ namespace
 		{
 			FArenaWeaponDef& D = T[(int32)EArenaWeapon::GrenadeLauncher];
 			D.Name = TEXT("GRENADE LAUNCHER");
-			D.Desc = TEXT("Lobbed grenades bounce, then blow.");
-			D.Strength = TEXT("Area denial, bounces around cover");
-			D.Weakness = TEXT("Delayed detonation, hard to lead");
+			D.Desc = TEXT("Sticky grenades. Every one on the same target hits harder.");
+			D.Strength = TEXT("Burst on elites and bosses");
+			D.Weakness = TEXT("Slow against crowds");
 			D.ReloadDesc = TEXT("6-round drum, loads shell by shell");
 			D.GigaName = TEXT("CLUSTER");
 			D.GigaDesc = TEXT("Each grenade bursts into 5 bomblets.");
@@ -313,15 +313,15 @@ namespace
 			D.Name = TEXT("FLAMETHROWER");
 			D.Desc = TEXT("A cone of fire that sets everything alight.");
 			D.Strength = TEXT("Hits everything in the cone, burn keeps ticking");
-			D.Weakness = TEXT("Short range, fuel runs dry");
+			D.Weakness = TEXT("Medium range, fuel runs dry");
 			D.ReloadDesc = TEXT("Fuel refills when idle; empty tank waits for 40%");
 			D.GigaName = TEXT("INFERNO");
 			D.GigaDesc = TEXT("Burning enemies explode on death and spread the fire. +40% range.");
 			D.Family = EArenaWeaponFamily::Energy;
 			FArenaWeaponStats& S = D.Base;
 			S.Mode = EArenaFireMode::Cone; S.Reload = EArenaReloadStyle::Heat;
-			S.Damage = 3.f; S.Interval = 0.07f; S.Mag = 0; S.ReloadTime = 0.f;
-			S.Range = 480.f; S.Spread = 22.f; S.HeatPerShot = 1.6f; S.CoolRate = 35.f;
+			S.Damage = 4.8f; S.Interval = 0.07f; S.Mag = 0; S.ReloadTime = 0.f;
+			S.Range = 760.f; S.Spread = 20.f; S.HeatPerShot = 1.6f; S.CoolRate = 35.f;
 			S.BurnDps = 12.f; S.BurnTime = 3.f; S.Knockback = 0.f; S.CritChance = 0.f;
 			S.Color = FLinearColor(1.f, 0.45f, 0.05f); S.Shake = 0.8f;
 			D.Mastery = {
@@ -360,15 +360,15 @@ namespace
 			FArenaWeaponDef& D = T[(int32)EArenaWeapon::Plasma];
 			D.Name = TEXT("PLASMA CANNON");
 			D.Desc = TEXT("Slow energy orbs burn through enemies, then explode.");
-			D.Strength = TEXT("Orbs pass through enemies before the blast");
-			D.Weakness = TEXT("Very slow orbs, overheats after 3 shots");
+			D.Strength = TEXT("Rips through crowds: one orb hits everything on its way");
+			D.Weakness = TEXT("Weak against one big target, overheats after 3 shots");
 			D.ReloadDesc = TEXT("Heat: overheating forces a vent");
 			D.GigaName = TEXT("SINGULARITY");
 			D.GigaDesc = TEXT("Orbs pull nearby enemies into them.");
 			D.Family = EArenaWeaponFamily::Explosive;
 			FArenaWeaponStats& S = D.Base;
 			S.Mode = EArenaFireMode::Projectile; S.Reload = EArenaReloadStyle::Heat;
-			S.Damage = 60.f; S.Radius = 320.f; S.Interval = 1.f; S.Mag = 0; S.ReloadTime = 2.2f;
+			S.Damage = 108.f; S.Radius = 320.f; S.Interval = 1.f; S.Mag = 0; S.ReloadTime = 2.2f;
 			S.Spread = 0.f; S.ProjSpeed = 750.f; S.Range = 1800.f; S.Pierce = 999;
 			S.HeatPerShot = 34.f; S.CoolRate = 25.f; S.Knockback = 2.f; S.ProjScale = 2.4f; S.CritChance = 0.f;
 			S.Color = FLinearColor(0.85f, 0.2f, 1.f); S.Shake = 6.f;
@@ -405,6 +405,7 @@ namespace
 			D.GigaMods = FM().Charge(0.5f);
 		}
 		ArenaWeaponData::ExtendMastery(T); // LV 6-10, capstones, giga tiers (ArenaWeaponMastery.cpp)
+		ArenaWeaponData::ExtendMastery2(T); // LV 11-20, giga IV-V (ArenaWeaponMastery2.cpp)
 		return T;
 	}
 
@@ -459,7 +460,7 @@ namespace ArenaWeaponData
 		const EArenaReloadStyle Reload = D.Base.Reload;
 		const FString& N = Variants().IsValidIndex(Variant) ? Variants()[Variant].Name : FString();
 		const bool bShoots = Mode == EArenaFireMode::Projectile;
-		if (N == TEXT("RICOCHET")) return bShoots && D.Base.Radius <= 0.f && Type != EArenaWeapon::GrenadeLauncher;
+		if (N == TEXT("RICOCHET")) return (bShoots && D.Base.Radius <= 0.f && Type != EArenaWeapon::GrenadeLauncher) || Mode == EArenaFireMode::Hitscan || Mode == EArenaFireMode::Beam || Mode == EArenaFireMode::Rail;
 		if (N == TEXT("TWIN")) return bShoots || Mode == EArenaFireMode::Beam || Mode == EArenaFireMode::Hitscan;
 		if (N == TEXT("PRECISE")) return Mode != EArenaFireMode::Melee && Mode != EArenaFireMode::Cone && Mode != EArenaFireMode::Rail;
 		if (N == TEXT("EXTENDED") || N == TEXT("QUICKLOAD")) return Reload != EArenaReloadStyle::None && Reload != EArenaReloadStyle::Heat;
@@ -467,20 +468,61 @@ namespace ArenaWeaponData
 		return true;
 	}
 
+	FString SpecName(int32 Spec)
+	{
+		static const TCHAR* Names[] = { TEXT("DEVASTATION"), TEXT("TEMPEST"), TEXT("DOMINION"), TEXT("ETERNAL") };
+		return Names[FMath::Clamp(Spec, 0, SpecCount - 1)];
+	}
+
+	FString SpecText(int32 Spec, int32 Rank)
+	{
+		const bool bKey = Rank == MaxSpecRank;
+		switch (Spec)
+		{
+		case 0: return bKey ? TEXT("+10% damage with it.\n\nFINAL RANK: crits hit 0.5x harder and hits execute enemies under 10% HP.") : TEXT("+10% damage with it.\n\nAt rank 5: harder crits and executions.");
+		case 1: return bKey ? TEXT("+8% fire rate, 6% faster reload and cooling.\n\nFINAL RANK: every 5th shot is doubled.") : TEXT("+8% fire rate, 6% faster reload and cooling.\n\nAt rank 5: doubled shots.");
+		case 2: return bKey ? TEXT("+6% blast radius and range, lose 2% less HP when hit.\n\nFINAL RANK: hits slow enemies for 0.5 s.") : TEXT("+6% blast radius and range, lose 2% less HP when hit.\n\nAt rank 5: hits slow enemies.");
+		default: return TEXT("+4% damage with it.\n\nNo limit: take it as often as you like.");
+		}
+	}
+
 	float XPForLevel(int32 Level)
 	{
-		static const float Table[] = { 0.f, 800.f, 2400.f, 5000.f, 9000.f, 15000.f, 23000.f, 33000.f, 46000.f, 62000.f, 82000.f };
+		static const float Table[] = { 0.f, 800.f, 2400.f, 5000.f, 9000.f, 15000.f, 23000.f, 33000.f, 46000.f, 62000.f, 82000.f,
+			120000.f, 165000.f, 220000.f, 285000.f, 365000.f, 460000.f, 570000.f, 700000.f, 850000.f, 1020000.f };
 		return Table[FMath::Clamp(Level, 0, MaxLevel)];
 	}
 
 	int32 GigaLevelFor(int32 Tier)
 	{
-		return Tier <= 1 ? 3 : (Tier == 2 ? 6 : 9);
+		static const int32 Levels[] = { 3, 6, 9, 13, 18 };
+		return Levels[FMath::Clamp(Tier - 1, 0, 4)];
 	}
 
 	FString GigaTierName(int32 Tier)
 	{
-		return Tier <= 1 ? TEXT("GIGA") : (Tier == 2 ? TEXT("GIGA II  OVERDRIVE") : TEXT("GIGA III  APEX"));
+		static const TCHAR* Names[] = { TEXT("GIGA"), TEXT("GIGA II  OVERDRIVE"), TEXT("GIGA III  APEX"), TEXT("GIGA IV  ASCENDED"), TEXT("GIGA V  DIVINE") };
+		return Names[FMath::Clamp(Tier - 1, 0, 4)];
+	}
+
+	/** Giga damage per weapon, from the test range (2026-12-07): evens out the 15 gigas. */
+	static float GigaTune(EArenaWeapon Type)
+	{
+		switch (Type)
+		{
+		case EArenaWeapon::SMG:          return 1.4f;
+		case EArenaWeapon::Flamethrower: return 1.5f;
+		case EArenaWeapon::Plasma:       return 1.15f; // the crowd weapon: pull and chains do the rest
+		case EArenaWeapon::Gloves:       return 1.3f;
+		case EArenaWeapon::Minigun:      return 1.2f;
+		case EArenaWeapon::Railgun:      return 1.2f;
+		case EArenaWeapon::Shotgun:      return 1.15f;
+		case EArenaWeapon::AssaultRifle: return 1.1f;
+		case EArenaWeapon::DoubleBarrel: return 0.45f; // fires both barrels at once
+		case EArenaWeapon::Rocket:       return 0.85f;
+		case EArenaWeapon::Laser:        return 0.75f; // three beams
+		default:                         return 1.f;
+		}
 	}
 
 	FArenaWeaponStats Compute(EArenaWeapon Type, const FArenaWeaponProgress& Progress, const FArenaWeaponMods& Global)
@@ -500,11 +542,22 @@ namespace ArenaWeaponData
 		if (Progress.bGiga || Progress.GigaTier > 0)
 		{
 			M.Combine(D.GigaMods);
+			M.DamageMult *= GigaTune(Type);
 		}
 		for (int32 t = 2; t <= FMath::Min(Progress.GigaTier, MaxGigaTier); ++t)
 		{
 			M.Combine(D.GigaTierMods[t - 2]);
 		}
+		// Beyond mastery 20: stars and specializations.
+		M.DamageMult *= (1.f + 0.03f * Progress.Stars) * (1.f + 0.10f * Progress.Spec[0] + 0.04f * Progress.Spec[3]);
+		M.IntervalMult /= 1.f + 0.08f * Progress.Spec[1];
+		M.ReloadMult *= FMath::Pow(0.94f, (float)Progress.Spec[1]);
+		M.HeatMult *= FMath::Pow(0.94f, (float)Progress.Spec[1]);
+		M.RadiusMult *= 1.f + 0.06f * Progress.Spec[2];
+		M.RangeMult *= 1.f + 0.06f * Progress.Spec[2];
+		if (Progress.Spec[0] >= MaxSpecRank) { M.CritMultAdd += 0.5f; M.ExecuteFraction = FMath::Max(M.ExecuteFraction, 0.1f); }
+		if (Progress.Spec[1] >= MaxSpecRank) M.EchoEvery = M.EchoEvery > 0 ? FMath::Min(M.EchoEvery, 5) : 5;
+		if (Progress.Spec[2] >= MaxSpecRank) M.FrostTime = FMath::Max(M.FrostTime, 0.5f);
 		M.Combine(Global);
 
 		S.Damage *= M.DamageMult;
@@ -513,6 +566,7 @@ namespace ArenaWeaponData
 		{
 			S.Mag = FMath::Max(1, FMath::RoundToInt(S.Mag * M.MagMult) + M.MagAdd);
 		}
+		if (Type == EArenaWeapon::DoubleBarrel) S.Mag = FMath::Min(S.Mag, 6);
 		S.ReloadTime *= M.ReloadMult;
 		S.Spread *= M.SpreadMult;
 		S.Bloom *= M.SpreadMult;
@@ -540,6 +594,7 @@ namespace ArenaWeaponData
 		S.OpenerBonus += M.OpenerBonus;
 		S.ChainOnCrit += M.ChainOnCrit;
 		S.KillHeal += M.KillHeal;
+		S.Procs.Combine(M.Procs);
 
 		// Extra projectiles: shotguns get 2 pellets each instead of a fan.
 		if (S.Pellets > 1)

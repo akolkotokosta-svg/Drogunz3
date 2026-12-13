@@ -22,12 +22,12 @@ struct FArenaWeaponDef
 	FString GigaDesc;
 	EArenaWeaponFamily Family = EArenaWeaponFamily::Ballistic;
 	FArenaWeaponStats Base;
-	TArray<FArenaMasteryStep> Mastery; // 10 steps, unlocked by mastery level 1..10 (LV 10 = capstone)
+	TArray<FArenaMasteryStep> Mastery; // 20 steps, unlocked by mastery level 1..20 (LV 10 = capstone, 15 = signature)
 	FArenaWeaponMods GigaMods;         // plain stat part of the giga (behaviour is in code)
 	FString CapstoneName;              // LV 10 mechanic, unique to the weapon (code in ArenaWeaponComponent)
 	FString CapstoneDesc;
-	FString GigaTierDesc[2];           // GIGA II (OVERDRIVE) and III (APEX)
-	FArenaWeaponMods GigaTierMods[2];
+	FString GigaTierDesc[4];           // GIGA II (OVERDRIVE), III (APEX), IV (ASCENDED), V (DIVINE)
+	FArenaWeaponMods GigaTierMods[4];
 };
 
 struct FArenaVariantDef
@@ -40,10 +40,11 @@ struct FArenaVariantDef
 
 namespace ArenaWeaponData
 {
-	static constexpr int32 MaxLevel = 10;
-	static constexpr int32 MaxGigaTier = 3;
+	static constexpr int32 MaxLevel = 20;
+	static constexpr int32 CapstoneLevel = 10;
+	static constexpr int32 MaxGigaTier = 5;
 
-	/** Mastery level the next giga tier needs (3 / 6 / 9), before perks. */
+	/** Mastery level the next giga tier needs (3 / 6 / 9 / 13 / 18), before perks. */
 	int32 GigaLevelFor(int32 Tier);
 	FString GigaTierName(int32 Tier);
 
@@ -51,11 +52,17 @@ namespace ArenaWeaponData
 	const TArray<FArenaVariantDef>& Variants();
 	bool IsVariantValid(EArenaWeapon Type, int32 Variant);
 
-	/** Total weapon XP (damage dealt) needed to reach Level (1..10). */
+	/** Total weapon XP (damage dealt) needed to reach Level (1..20). */
 	float XPForLevel(int32 Level);
 
 	/** Base stats + mastery steps up to Level + variant + giga + global (card / meta) mods. */
 	FArenaWeaponStats Compute(EArenaWeapon Type, const FArenaWeaponProgress& Progress, const FArenaWeaponMods& Global);
+
+	// Specializations: boss armory rewards for a weapon at mastery 20 (2026-12-07).
+	static constexpr int32 SpecCount = 4;
+	static constexpr int32 MaxSpecRank = 5;
+	FString SpecName(int32 Spec);
+	FString SpecText(int32 Spec, int32 Rank);
 
 	EArenaWeapon FromName(const FString& Name, bool& bOk);
 }

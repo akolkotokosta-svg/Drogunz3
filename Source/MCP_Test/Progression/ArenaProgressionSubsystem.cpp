@@ -1,8 +1,10 @@
 #include "ArenaProgressionSubsystem.h"
+#include "ArenaCosmetics.h"
 #include "MCP_Test.h"
 #include "UI/ArenaComicWidget.h"
 #include "Audio/DrogunzAudio.h"
 #include "Weapons/ArenaWeaponComponent.h"
+#include "Weapons/ArenaWeaponData.h"
 
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -81,32 +83,6 @@ namespace
 	}
 }
 
-// ============================================================================ milestones
-const TArray<UArenaProgressionSubsystem::FMilestoneDef>& UArenaProgressionSubsystem::MilestoneDefs()
-{
-	using K = FMilestoneDef::EKind;
-	static const TArray<FMilestoneDef> Defs = {
-		{ TEXT("Floor2"),   TEXT("Reach floor 2"),                  20,  K::Floor, 2 },
-		{ TEXT("Floor3"),   TEXT("Reach floor 3"),                  35,  K::Floor, 3 },
-		{ TEXT("Floor5"),   TEXT("Reach floor 5"),                  60,  K::Floor, 5 },
-		{ TEXT("Floor8"),   TEXT("Reach floor 8"),                  100, K::Floor, 8 },
-		{ TEXT("Floor10"),  TEXT("Reach floor 10"),                 150, K::Floor, 10 },
-		{ TEXT("Floor15"),  TEXT("Reach floor 15"),                 250, K::Floor, 15 },
-		{ TEXT("Boss1"),    TEXT("Slay your first Warden"),         25,  K::TotalBosses, 1 },
-		{ TEXT("Boss5"),    TEXT("Slay 5 Wardens"),                 60,  K::TotalBosses, 5 },
-		{ TEXT("Boss20"),   TEXT("Slay 20 Wardens"),                150, K::TotalBosses, 20 },
-		{ TEXT("RunKills150"), TEXT("150 kills in one run"),        30,  K::RunKills, 150 },
-		{ TEXT("RunKills400"), TEXT("400 kills in one run"),        80,  K::RunKills, 400 },
-		{ TEXT("Kills1000"),  TEXT("1,000 kills in total"),         40,  K::TotalKills, 1000 },
-		{ TEXT("Kills5000"),  TEXT("5,000 kills in total"),         100, K::TotalKills, 5000 },
-		{ TEXT("Kills20000"), TEXT("20,000 kills in total"),        250, K::TotalKills, 20000 },
-		{ TEXT("Survive10"),  TEXT("Survive 10 minutes in one run"), 30, K::RunMinutes, 10 },
-		{ TEXT("Survive25"),  TEXT("Survive 25 minutes in one run"), 80, K::RunMinutes, 25 },
-		{ TEXT("Runs10"),     TEXT("Play 10 Endless runs"),         30,  K::TotalRuns, 10 },
-	};
-	return Defs;
-}
-
 // ============================================================================ lifecycle
 void UArenaProgressionSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
@@ -157,6 +133,7 @@ void UArenaProgressionSubsystem::LoadProfile()
 	}
 	CheckWeaponUnlocks(false);
 	EnsureUpgradeData();
+	LoadStats();
 }
 
 void UArenaProgressionSubsystem::SaveProfile()
@@ -212,6 +189,11 @@ void UArenaProgressionSubsystem::Tick(float DeltaTime)
 	{
 		return;
 	}
+	if (!bRunActive && World->GetFirstPlayerController() && (ClaimTimer -= DeltaTime) <= 0.f)
+	{
+		ClaimTimer = 0.5f;
+		ClaimMilestones(false); // menus: shop goals, and old records that reach a new milestone
+	}
 	if (!bRunActive || RunWorld.Get() != World)
 	{
 		if (bRunActive)
@@ -240,6 +222,7 @@ void UArenaProgressionSubsystem::StartRun(UWorld* World, AActor* Director)
 	Run = FArenaRunRecord();
 	Run.When = FDateTime::Now();
 	RunStartShards = ReadRunShards();
+	Run.RankBefore = GetRank();
 
 	if (APlayerController* PC = World->GetFirstPlayerController())
 	{
@@ -255,13 +238,21 @@ void UArenaProgressionSubsystem::StartRun(UWorld* World, AActor* Director)
 	// Stage 4: consume bought boosts and apply the equipped starting upgrades.
 	EnsureUpgradeData();
 	RunGrowthSteps = 0;
-	bReviveUsed = false;
+	RevivesUsed = 0;
+	for (double& V : RunStat) V = 0.0;
+	RunStreak = 0;
+	bRoomHurt = false;
+	RecentKills.Reset();
 	bSecondWindUsed = false;
 	bUpgradesApplied = false;
 	for (int32 i = 0; i < (int32)EArenaBoost::Count; ++i)
 	{
 		RunBoosts[i] = Profile && Profile->BoostsReady.IsValidIndex(i) && Profile->BoostsReady[i] > 0;
-		if (RunBoosts[i]) Profile->BoostsReady[i] = 0;
+		if (RunBoosts[i])
+		{
+			Profile->BoostsReady[i] = 0;
+			CountStat(EArenaStat::BoostsUsed, 1.0, false);
+		}
 	}
 	SaveProfile();
 	if (APlayerController* PC0 = World->GetFirstPlayerController())
@@ -315,15 +306,33 @@ void UArenaProgressionSubsystem::HandleEnemyDestroyed(AActor* Actor)
 	}
 	++Run.Kills;
 	DrogunzAudio::EnemyKilled(Actor, GetBool(Actor, TEXT("bIsBoss")));
-	if (GetBool(Actor, TEXT("bElite"))) ++Run.EliteKills;
+	if (GetBool(Actor, TEXT("bElite")))
+	{
+		++Run.EliteKills;
+		if (HasPerk(EArenaPerk::EliteBounty))
+		{
+			const int32 Pay = Run.EliteKills % 2 == 0 ? 1 : 0;
+			if (Pay > 0) GiveShards(Pay);
+			Run.BonusShards += Pay;
+		}
+	}
+	const double T = Actor->GetWorld()->GetTimeSeconds();
+	RecentKills.RemoveAll([T](double K) { return T - K > 1.0; });
+	RecentKills.Add(T);
+	CountStat(EArenaStat::Multi, RecentKills.Num(), true);
+	CountStat(EArenaStat::Streak, ++RunStreak, true);
+	const APlayerController* KillerPC = Actor->GetWorld()->GetFirstPlayerController();
+	if (const APawn* Killer = KillerPC ? KillerPC->GetPawn() : nullptr)
+	{
+		if (GetNum(Killer, TEXT("Health"), 100.f) < 0.3f * GetNum(Killer, TEXT("MaxHealth"), 100.f)) CountStat(EArenaStat::LowKills, 1.0, false);
+	}
 	if (GetBool(Actor, TEXT("bIsBoss")))
 	{
 		++Run.BossKills;
 		// Floor-clear bonus for the boss room: 10 shards per floor number.
 		AwardShards(10 * FMath::Max(1, Run.Floor), FString::Printf(TEXT("FLOOR %d CLEARED"), Run.Floor), ShardBlue);
-		if (RunBoosts[(int32)EArenaBoost::BossBounty]) AwardShards(50, TEXT("BOSS BOUNTY"), ShardBlue);
+		if (RunBoosts[(int32)EArenaBoost::BossBounty]) AwardShards(20, TEXT("BOSS BOUNTY"), ShardBlue);
 	}
-	CheckMilestones();
 }
 
 void UArenaProgressionSubsystem::PollRun()
@@ -337,7 +346,13 @@ void UArenaProgressionSubsystem::PollRun()
 	const int32 Floor = FMath::Max(1, (int32)GetNum(Director, TEXT("Floor"), 1.f));
 	const bool bNewFloor = Floor > Run.Floor;
 	Run.Floor = Floor;
+	const int32 OldRooms = Run.Rooms;
 	Run.Rooms = FMath::Max(Run.Rooms, (int32)GetNum(Director, TEXT("Depth")) + 1);
+	if (Run.Rooms > OldRooms)
+	{
+		if (!bRoomHurt && Run.Kills > 0) CountStat(EArenaStat::CleanRooms, 1.0, false);
+		bRoomHurt = false;
+	}
 	Run.Wave = FMath::Max(Run.Wave, (int32)GetNum(Director, TEXT("Wave")));
 	Run.Seconds = GetNum(Director, TEXT("RunTime"), Run.Seconds);
 	// The player Blueprint's own BeginPlay can run after StartRun and reset HP / damage / fire rate to
@@ -350,6 +365,7 @@ void UArenaProgressionSubsystem::PollRun()
 			if (APawn* Pawn = PC->GetPawn())
 			{
 				ApplyUpgradeSteps(Pawn, 0, RunGrowthSteps, true);
+				GiveStartCards(Pawn);
 			}
 		}
 	}
@@ -357,23 +373,24 @@ void UArenaProgressionSubsystem::PollRun()
 	{
 		CheckMilestones();
 		// Stage 4: equipped starting upgrades grow one step per floor cleared.
-		const int32 Steps = FMath::Min(Floor - 1, MaxGrowthSteps);
+		const int32 Steps = FMath::Min(Floor - 1, GrowthCap());
 		if (Steps > RunGrowthSteps && Profile && Profile->EquippedUpgrades.Num() > 0)
 		{
 			APlayerController* PCg = World->GetFirstPlayerController();
 			if (APawn* Pg = PCg ? PCg->GetPawn() : nullptr)
 			{
 				ApplyUpgradeSteps(Pg, RunGrowthSteps, Steps, false);
-				Toast(FString::Printf(TEXT("STARTING UPGRADES GROW  (%d / %d)"), Steps, MaxGrowthSteps), FLinearColor(0.6f, 1.f, 0.5f));
+				Toast(FString::Printf(TEXT("STARTING UPGRADES GROW  (%d / %d)"), Steps, GrowthCap()), FLinearColor(0.6f, 1.f, 0.5f));
 			}
 			RunGrowthSteps = Steps;
+			RefreshRunMods();
 		}
 	}
 
 	// Timed milestones, about once per second.
 	static float Accum = 0.f;
 	Accum += World->GetDeltaSeconds();
-	if (Accum > 1.f)
+	if (Accum > 0.5f)
 	{
 		Accum = 0.f;
 		CheckMilestones();
@@ -416,36 +433,33 @@ void UArenaProgressionSubsystem::CheckMilestones()
 		return;
 	}
 	// DUNES unlocks for free the first time a run reaches floor 4 (or for shards in the hub).
-	if (Run.Floor >= 4 && !IsLevelUnlocked(LevelDunes))
+	if (bDunesOpen && Run.Floor >= 4 && !IsLevelUnlocked(LevelDunes))
 	{
 		GrantLevel(LevelDunes, true);
 	}
-	const FArenaRecords& R = Profile->Records;
-	for (const FMilestoneDef& M : MilestoneDefs())
+	RunStat[(int32)EArenaStat::Floor] = Run.Floor;
+	RunStat[(int32)EArenaStat::Rooms] = Run.Rooms;
+	RunStat[(int32)EArenaStat::Minutes] = Run.Seconds / 60.0;
+	RunStat[(int32)EArenaStat::Kills] = Run.Kills;
+	RunStat[(int32)EArenaStat::Elites] = Run.EliteKills;
+	RunStat[(int32)EArenaStat::Bosses] = Run.BossKills;
+	RunStat[(int32)EArenaStat::Shards] = FMath::Max(0, ReadRunShards() - RunStartShards);
+	const UWorld* World = RunWorld.Get();
+	if (World && World->GetMapName().Contains(TEXT("Desert"))) RunStat[(int32)EArenaStat::DunesFloor] = Run.Floor;
+	if (const UArenaWeaponComponent* W = UArenaWeaponComponent::OfPlayer(World))
 	{
-		if (Profile->Milestones.Contains(M.Id))
-		{
-			continue;
-		}
-		bool bDone = false;
-		switch (M.Kind)
-		{
-		case FMilestoneDef::EKind::Floor:       bDone = Run.Floor >= M.Value; break;
-		case FMilestoneDef::EKind::RunKills:    bDone = Run.Kills >= M.Value; break;
-		case FMilestoneDef::EKind::TotalKills:  bDone = R.TotalKills + Run.Kills >= M.Value; break;
-		case FMilestoneDef::EKind::TotalBosses: bDone = R.TotalBossKills + Run.BossKills >= M.Value; break;
-		case FMilestoneDef::EKind::RunMinutes:  bDone = Run.Seconds >= M.Value * 60.f; break;
-		case FMilestoneDef::EKind::TotalRuns:   bDone = false; break; // checked when a run ends
-		}
-		if (bDone)
-		{
-			Profile->Milestones.Add(M.Id);
-			CheckWeaponUnlocks(true);
-			Run.Milestones.Add(M.Text);
-			AwardShards(M.Shards, FString::Printf(TEXT("MILESTONE: %s"), *M.Text), RecordGold);
-			SaveProfile();
-		}
+		int32 Level = 0, Tier = 0;
+		W->GetBestProgress(Level, Tier);
+		CountStat(EArenaStat::Mastery, Level, true);
+		CountStat(EArenaStat::GigaTier, Tier, true);
+		if (Level >= ArenaWeaponData::MaxLevel) CheckMasteredWeapons();
 	}
+	ClaimMilestones(true);
+}
+
+void UArenaProgressionSubsystem::GiveShards(int32 Amount)
+{
+	CallWithNumber(GetGameInstance(), TEXT("AddShards"), Amount);
 }
 
 void UArenaProgressionSubsystem::AwardShards(int32 Amount, const FString& Why, const FLinearColor& Color)
@@ -476,6 +490,7 @@ void UArenaProgressionSubsystem::FinishRun(const FString& Reason)
 	{
 		return;
 	}
+	CheckMilestones(); // everything up to the last second counts
 	bRunActive = false; // RunWorld stays set, so the same level never starts a second run
 	if (UWorld* World = RunWorld.Get())
 	{
@@ -514,22 +529,18 @@ void UArenaProgressionSubsystem::FinishRun(const FString& Reason)
 	R.TotalShardsEarned += Run.Shards;
 	R.TotalSeconds += Run.Seconds;
 
-	// Run-count milestones are paid now; the shards still count for this run.
-	for (const FMilestoneDef& M : MilestoneDefs())
-	{
-		if (M.Kind == FMilestoneDef::EKind::TotalRuns && R.TotalRuns >= M.Value && !Profile->Milestones.Contains(M.Id))
-		{
-			Profile->Milestones.Add(M.Id);
-			CheckWeaponUnlocks(true);
-			Run.Milestones.Add(M.Text);
-			if (CallWithNumber(GetGameInstance(), TEXT("AddShards"), M.Shards))
-			{
-				Run.BonusShards += M.Shards;
-				Run.Shards += M.Shards;
-				R.TotalShardsEarned += M.Shards;
-			}
-		}
-	}
+	// Run-count and shard milestones are paid now; their shards still count for this run.
+	RunStat[(int32)EArenaStat::Shards] = Run.Shards;
+	RunStat[(int32)EArenaStat::Runs] = 1.0;
+	if (Reason == TEXT("Died")) RunStat[(int32)EArenaStat::Deaths] = 1.0;
+	Run.Cards = (int32)RunStat[(int32)EArenaStat::Cards];
+	Run.BigHit = (int32)RunStat[(int32)EArenaStat::BigHit];
+	Run.Damage = RunStat[(int32)EArenaStat::Damage];
+	FoldRunStats();
+	const int32 Paid = ClaimMilestones(true);
+	Run.Shards += Paid;
+	Run.RankAfter = GetRank();
+	R.TotalShardsEarned += Paid;
 
 	Profile->History.Insert(Run, 0);
 	if (Profile->History.Num() > MaxHistory)
@@ -584,14 +595,23 @@ FString UArenaProgressionSubsystem::GetRunSummaryText()
 		Out += FString::Printf(TEXT("\nBest: floor %d, room %d"), Profile->Records.BestFloor, Profile->Records.BestRooms);
 	}
 	// Next goal, so a lost run still points somewhere.
-	for (const FMilestoneDef& M : MilestoneDefs())
+	const FArenaTrackTier* Next = nullptr;
+	double BestFraction = -1.0;
+	for (const FArenaTrack& T : ArenaMilestones::Tracks())
 	{
-		if (Profile && !Profile->Milestones.Contains(M.Id))
+		for (const FArenaTrackTier& M : T.Tiers)
 		{
-			Out += FString::Printf(TEXT("\nNext milestone: %s  (+%d)"), *M.Text, M.Shards);
+			if (IsClaimed(M.Id)) continue;
+			const double Fraction = TrackValue(T) / FMath::Max(1.0, M.Value);
+			if (Fraction > BestFraction)
+			{
+				BestFraction = Fraction;
+				Next = &M;
+			}
 			break;
 		}
 	}
+	if (Next) Out += FString::Printf(TEXT("\nClosest milestone: %s  (+%d)"), *Next->Text, Next->Shards);
 	return Out;
 }
 
@@ -608,7 +628,7 @@ TArray<FArenaRunRecord> UArenaProgressionSubsystem::GetRunHistory() const
 TArray<FArenaMilestoneInfo> UArenaProgressionSubsystem::GetMilestones() const
 {
 	TArray<FArenaMilestoneInfo> Out;
-	for (const FMilestoneDef& M : MilestoneDefs())
+	for (const FArenaTrack& T : ArenaMilestones::Tracks()) for (const FArenaTrackTier& M : T.Tiers)
 	{
 		FArenaMilestoneInfo I;
 		I.Id = M.Id;
@@ -703,6 +723,7 @@ const FName UArenaProgressionSubsystem::LevelDunes(TEXT("Dunes"));
 
 bool UArenaProgressionSubsystem::IsLevelUnlocked(FName Level) const
 {
+	if (Level == LevelDunes && !bDunesOpen) return false;
 	return Level == LevelFacility || (Profile && Profile->UnlockedLevels.Contains(Level));
 }
 
@@ -718,7 +739,7 @@ void UArenaProgressionSubsystem::GrantLevel(FName Level, bool bAnnounce)
 bool UArenaProgressionSubsystem::TryUnlockLevel(FName Level)
 {
 	if (IsLevelUnlocked(Level)) return true;
-	if (Level != LevelDunes || !SpendShards(DunesCost)) return false;
+	if (Level != LevelDunes || !bDunesOpen || !SpendShards(DunesCost)) return false;
 	GrantLevel(Level, false);
 	return true;
 }
@@ -839,5 +860,36 @@ void UArenaProgressionSubsystem::ResetStory()
 	if (!Profile) return;
 	Profile->StorySeen.Reset();
 	Profile->StoryPending.Reset();
+	SaveProfile();
+}
+
+// ============================================================================ cosmetics
+FName UArenaProgressionSubsystem::Equipped(EArenaWear W) const
+{
+	const FName* Id = Profile ? Profile->Worn.Find(ArenaCosmetics::WearName(W)) : nullptr;
+	return Id ? *Id : FName();
+}
+
+void UArenaProgressionSubsystem::Equip(EArenaWear W, FName Id)
+{
+	if (!Profile) return;
+	const FArenaCosmetic* C = ArenaCosmetics::Find(Id);
+	if (C && (C->Wear != W || !ArenaCosmetics::IsUnlocked(this, *C))) return;
+	if (C) Profile->Worn.Add(ArenaCosmetics::WearName(W), Id);
+	else Profile->Worn.Remove(ArenaCosmetics::WearName(W));
+	SaveProfile();
+}
+
+int32 UArenaProgressionSubsystem::GunStyle(EArenaWeapon W) const
+{
+	const int32 Open = ArenaCosmetics::GunUnlocked(this, W);
+	const int32* Pick = Profile ? Profile->GunStyles.Find(FName(*StaticEnum<EArenaWeapon>()->GetNameStringByValue((int32)W))) : nullptr;
+	return Pick ? FMath::Min(*Pick, Open) : Open;
+}
+
+void UArenaProgressionSubsystem::SetGunStyle(EArenaWeapon W, int32 Step)
+{
+	if (!Profile) return;
+	Profile->GunStyles.Add(FName(*StaticEnum<EArenaWeapon>()->GetNameStringByValue((int32)W)), FMath::Clamp(Step, 0, 3));
 	SaveProfile();
 }

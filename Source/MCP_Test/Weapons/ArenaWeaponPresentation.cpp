@@ -3,14 +3,18 @@
 // ArenaWeaponComponent.cpp; this file only presents it. The look of each weapon is a row in
 // ArenaWeaponVisuals.cpp.
 //
-// The model sits where the Revenant's own gun was: the hero's built-in gun (bone weapon_l and its
-// children) is hidden, and the static mesh is attached to weapon_l's parent (hand_l) with weapon_l's
-// reference-pose offset, turned so the model's barrel (+Y) points along the old gun's barrel bone.
+// The model rides on hand_r with its handle (ArenaWeaponVisuals Grip) in the palm. UArenaHeroBody then
+// poses the arms: gun level along the aim, and the free hand on two-handed weapons.
 // Drogunz.GunPitch/Yaw/Roll and Drogunz.GunX/Y/Z nudge that grip live for tuning.
 
 #include "ArenaWeaponComponent.h"
 #include "ArenaWeaponData.h"
+#include "ArenaFX.h"
+#include "ArenaScenery.h"
+#include "ArenaWardrobe.h"
 #include "ArenaWeaponVisuals.h"
+#include "ArenaHeroBody.h"
+#include "DrogHeroAnim.h"
 #include "ArenaProjectile.h"
 #include "MCP_Test.h"
 
@@ -40,7 +44,6 @@ namespace
 	FAutoConsoleVariableRef CVarGunY(TEXT("Drogunz.GunY"), GGunY, TEXT("Grip offset of the held weapon model (cm, grip-bone space)."));
 	FAutoConsoleVariableRef CVarGunZ(TEXT("Drogunz.GunZ"), GGunZ, TEXT("Grip offset of the held weapon model (cm, grip-bone space)."));
 
-	const FName GunBone(TEXT("weapon_l"));
 	const FName UpperBodySlot(TEXT("UpperBody"));
 
 	/** Loads an asset by path once; a missing path is remembered so it isn't searched every shot. */
@@ -66,18 +69,6 @@ namespace
 		Obj->AddToRoot(); // effect assets stay loaded for the whole session (a handful of small assets)
 		Cache.Add(Key, Obj);
 		return Obj;
-	}
-
-	/** Component-space reference pose of a bone. */
-	FTransform RefPoseCS(const FReferenceSkeleton& Ref, int32 Index)
-	{
-		FTransform T = FTransform::Identity;
-		while (Index != INDEX_NONE)
-		{
-			T = T * Ref.GetRefBonePose()[Index];
-			Index = Ref.GetParentIndex(Index);
-		}
-		return T;
 	}
 
 	/** Effect colours are HDR: weapon colours are boosted so they glow. */
@@ -106,14 +97,21 @@ void UArenaWeaponComponent::RefreshWeaponModel()
 	AppliedTune = FString::Printf(TEXT("%g %g %g %g %g %g"), GGunPitch, GGunYaw, GGunRoll, GGunX, GGunY, GGunZ);
 	const FArenaWeaponVisual& V = ArenaWeaponVisuals::Get(Type);
 
-	const FReferenceSkeleton& Ref = Skel->GetSkeletalMeshAsset()->GetRefSkeleton();
-	const int32 GunIdx = Ref.FindBoneIndex(GunBone);
-	if (GunIdx == INDEX_NONE)
-	{
-		UE_LOG(LogArenaWeapons, Warning, TEXT("Weapon visuals: the hero has no %s bone; weapon models are off."), *GunBone.ToString());
-		return;
-	}
 	if (!bGunBoneHidden)
+	{
+		bGunBoneHidden = true;
+		// The hero: his own skeleton and animations, whatever the player Blueprint holds.
+		if (USkeletalMesh* Hero = LoadCached<USkeletalMesh>(TEXT("/Game/Arena/Characters/Drogunz/SK_Drogunz.SK_Drogunz")))
+		{
+			Skel->EmptyOverrideMaterials();
+			Skel->SetSkeletalMesh(Hero);
+			Skel->SetAnimInstanceClass(UDrogHeroAnim::StaticClass());
+			Skel->SetRelativeScale3D(FVector(1.02f)); // as tall as the hero before him
+		}
+	}
+	UDrogHeroAnim* Anim = HeroAnim();
+	if (Anim) Anim->SetWeapon(Type);
+	else
 	{
 		// The Revenant's own gun: its material slots get an invisible material. (Hiding the bone would
 		// scale weapon_l to zero, and the new model rides on that bone.)
@@ -126,10 +124,8 @@ void UArenaWeaponComponent::RefreshWeaponModel()
 				if (N.Contains(TEXT("Weapon")) || N.Contains(TEXT("GlowGun"))) Skel->SetMaterial(i, Invisible);
 			}
 		}
-		bGunBoneHidden = true;
 	}
-	// Paragon animations carry weapon_l into the hand, so the model rides on that bone.
-	const FName HandBone = GunBone;
+	const FName HandBone = Anim ? FName(TEXT("weapon_r")) : FName(TEXT("hand_r"));
 
 	if (!GunMesh)
 	{
@@ -142,84 +138,109 @@ void UArenaWeaponComponent::RefreshWeaponModel()
 		GunMesh->RegisterComponent();
 	}
 
+	if (!HeroBody && !Anim)
+	{
+		HeroBody = NewObject<UArenaHeroBody>(Char, TEXT("DrogunzHeroBody"));
+		HeroBody->SetupAttachment(Skel);
+		HeroBody->RegisterComponent();
+		HeroBody->Setup(Skel);
+	}
+
 	UStaticMesh* SM = LoadCached<UStaticMesh>(V.Mesh);
 	GunMesh->SetStaticMesh(SM);
 	GunMesh->EmptyOverrideMaterials();
-	// The two realistic Fab models (RPG7, flamethrower) come with untextured materials, so they get the
-	// stylized two-tone paint in the weapon's colour and match the retro blasters. The RPG7 file also
-	// holds a loose spare rocket on its own slot, which is hidden.
-	if (SM && (Type == EArenaWeapon::Rocket || Type == EArenaWeapon::Flamethrower))
-	{
-		UMaterialInterface* BodyBase = LoadCached<UMaterialInterface>(TEXT("/Game/Arena/FX/M_WeaponBody.M_WeaponBody"));
-		UMaterialInterface* Invisible = LoadCached<UMaterialInterface>(TEXT("/Game/Arena/FX/M_Invisible.M_Invisible"));
-		UMaterialInstanceDynamic* Body = BodyBase ? UMaterialInstanceDynamic::Create(BodyBase, GunMesh) : nullptr;
-		if (Body) Body->SetVectorParameterValue(TEXT("Color"), StatsOf(Type).Color);
-		const TArray<FName> ModelSlots = GunMesh->GetMaterialSlotNames();
-		for (int32 i = 0; i < ModelSlots.Num(); ++i)
-		{
-			const bool bSpareRocket = ModelSlots[i].ToString().Contains(TEXT("Rocket"));
-			if (bSpareRocket && Invisible) GunMesh->SetMaterial(i, Invisible);
-			else if (Body) GunMesh->SetMaterial(i, Body);
-		}
-	}
 	GunMesh->SetVisibility(SM != nullptr, true);
 
+	// The new hero carries gun and magazine on their own bones, the fists wear gloves.
+	if (Anim)
+	{
+		if (!MagMesh)
+		{
+			MagMesh = NewObject<UStaticMeshComponent>(Char, TEXT("DrogunzMagazine"));
+			MagMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			MagMesh->SetGenerateOverlapEvents(false);
+			MagMesh->SetCanEverAffectNavigation(false);
+			MagMesh->CastShadow = false;
+			MagMesh->SetupAttachment(Skel, TEXT("weapon_mag"));
+			MagMesh->RegisterComponent();
+		}
+		UStaticMesh* Mag = LoadCached<UStaticMesh>(V.Mag);
+		MagMesh->SetStaticMesh(Mag);
+		MagMesh->SetVisibility(Mag != nullptr);
+		const bool bGloves = Type == EArenaWeapon::Gloves;
+		if (bGloves && !GloveMesh)
+		{
+			if (USkeletalMesh* G = LoadCached<USkeletalMesh>(TEXT("/Game/Arena/Characters/Drogunz/SK_DrogunzGloves.SK_DrogunzGloves")))
+			{
+				GloveMesh = NewObject<USkeletalMeshComponent>(Char, TEXT("DrogunzGloves"));
+				GloveMesh->SetSkeletalMesh(G);
+				GloveMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				GloveMesh->SetupAttachment(Skel);
+				GloveMesh->RegisterComponent();
+				GloveMesh->SetLeaderPoseComponent(Skel); // no animation of its own to pay for
+			}
+		}
+		if (GloveMesh) GloveMesh->SetVisibility(bGloves);
+		if (Skel->GetNumMaterials() > 1)
+		{
+			// Slot 1 is the bare hands.
+			UMaterialInterface* Skin = Skel->GetSkeletalMeshAsset()->GetMaterials()[1].MaterialInterface;
+			UMaterialInterface* Invisible = LoadCached<UMaterialInterface>(TEXT("/Game/Arena/FX/M_Invisible.M_Invisible"));
+			Skel->SetMaterial(1, bGloves && Invisible ? Invisible : Skin);
+		}
+		if (SM)
+		{
+			GunTipLocal = FVector(0.f, V.Tip.X, V.Tip.Y);
+			GunMesh->AttachToComponent(Skel, FAttachmentTransformRules::KeepRelativeTransform, HandBone);
+			GunMesh->SetRelativeTransform(FTransform::Identity);
+		}
+	}
+	if (SM && !Anim)
+	{
+		// The handle sits in the palm of hand_r: barrel along the hand, top towards the index finger.
+		const UArenaHeroBody::FHand HandBasis = UArenaHeroBody::HandBasis(Skel, TEXT("r"));
+		const FQuat Align = HandBasis.GunRot * FRotator(GGunPitch, GGunYaw, GGunRoll).Quaternion(); // model +Y = barrel, +Z = up
+		const float CompScale = FMath::Max(0.01f, Skel->GetComponentScale().X);
+		const float Scale = V.Length / FMath::Max(1.f, SM->GetBoundingBox().GetSize().Y) / CompScale;
+		GunTipLocal = FVector(0.f, V.Tip.X, V.Tip.Y);
+		const FVector GripLocal(0.f, V.Grip.X, V.Grip.Y);
+		const FVector Offset = HandBasis.Palm - Align.RotateVector(GripLocal * Scale) + FVector(GGunX, GGunY, GGunZ);
+		GunMesh->AttachToComponent(Skel, FAttachmentTransformRules::KeepRelativeTransform, HandBone);
+		GunMesh->SetRelativeTransform(FTransform(Align, Offset, FVector(Scale)));
+		// Where the palm goes, from the middle of the shoulders (ahead, right, up), in skeleton units.
+		const float Rear = (V.Grip.X - SM->GetBoundingBox().Min.Y) * Scale; // how far the model reaches back behind the grip
+		const float AxisUp = (V.Tip.Y - V.Grip.Y) * Scale;
+		FVector Hold;
+		if (!V.bTwoHanded) Hold = FVector(58.f, 8.f, -6.f);
+		else if (V.bShoulder) Hold = FVector(7.f + Rear, 10.f, -4.f - AxisUp);
+		else if (Type == EArenaWeapon::Rocket) Hold = FVector(26.f, V.Side, V.Raise); // the tube lies on the shoulder
+		else Hold = FVector(V.Side > 15.f ? 34.f : FMath::Clamp(27.f + Rear, 34.f, 46.f), V.Side, V.Raise);
+		if (HeroBody) HeroBody->SetGrip(GunMesh, V.bTwoHanded, V.bShoulder, (FVector(0.f, V.Fore.X, V.Fore.Y) - GripLocal) * Scale, Hold);
+	}
+	else if (HeroBody) HeroBody->SetGrip(nullptr, false, false, FVector::ZeroVector, FVector::ZeroVector);
 	if (SM)
 	{
-		// Old gun: barrel direction and "down" (towards the trigger) in weapon_l space.
-		const FTransform GunCS = RefPoseCS(Ref, GunIdx);
-		FVector Barrel = FVector::ForwardVector;
-		const int32 BarrelIdx = Ref.FindBoneIndex(TEXT("gun_barrel"));
-		if (BarrelIdx != INDEX_NONE)
-		{
-			Barrel = GunCS.InverseTransformPositionNoScale(RefPoseCS(Ref, BarrelIdx).GetLocation()).GetSafeNormal();
-			if (Barrel.IsNearlyZero()) Barrel = FVector::ForwardVector;
-		}
-		FVector Up = FVector::UpVector;
-		const int32 TriggerIdx = Ref.FindBoneIndex(TEXT("gun_trigger"));
-		if (TriggerIdx != INDEX_NONE)
-		{
-			const FVector Trig = GunCS.InverseTransformPositionNoScale(RefPoseCS(Ref, TriggerIdx).GetLocation());
-			const FVector Down = (Trig - Barrel * FVector::DotProduct(Trig, Barrel)).GetSafeNormal();
-			// The trigger bone sits on the side the gun's top faces (checked in Play: the other way was upside down).
-			if (!Down.IsNearlyZero()) Up = Down;
-		}
-		if (FMath::Abs(FVector::DotProduct(Up, Barrel)) > 0.95f) Up = FVector::CrossProduct(Barrel, FVector::RightVector).GetSafeNormal();
-
-		FQuat Align = FRotationMatrix::MakeFromYZ(Barrel, Up).ToQuat(); // model +Y = barrel, model +Z = up
-		const bool bBackwards = Type == EArenaWeapon::Flamethrower;      // this model's nozzle points along -Y
-		if (bBackwards) Align = Align * FQuat(FVector::UpVector, PI);
-		Align = Align * FRotator(GGunPitch, GGunYaw, GGunRoll).Quaternion();
-
-		const FBox Box = SM->GetBoundingBox();
-		const float CompScale = FMath::Max(0.01f, Skel->GetComponentScale().X);
-		// 30 % over life size so the model reads from the top-down camera.
-		const float Scale = 1.3f * V.Length / FMath::Max(1.f, Box.GetSize().Y) / CompScale;
-		const FVector Center = Box.GetCenter();
-		GunTipLocal = FVector(Center.X, bBackwards ? Box.Min.Y : Box.Max.Y, Center.Z + Box.GetExtent().Z * 0.25f);
-
-		// The flamethrower model's pivot sits ahead of its grip: pull it back into the hand.
-		const FVector GripShift = bBackwards ? -Barrel * (22.f / CompScale) : FVector::ZeroVector;
-		const FTransform ModelInGun(Align, FVector(GGunX, GGunY, GGunZ) + GripShift, FVector(Scale));
-		GunMesh->AttachToComponent(Skel, FAttachmentTransformRules::KeepRelativeTransform, HandBone);
-		GunMesh->SetRelativeTransform(ModelInGun);
 
 		// Stylized look: a glowing rim in the weapon's colour (overlay material, fresnel), so every
 		// gun reads clearly against the dark floor and matches its shots.
-		// (Not on the RPG7: the overlay would also outline its hidden spare rocket.)
 		GunMesh->SetOverlayMaterial(nullptr);
-		UMaterialInterface* GlowBase = Type == EArenaWeapon::Rocket ? nullptr
-			: LoadCached<UMaterialInterface>(TEXT("/Game/Arena/FX/M_WeaponGlow.M_WeaponGlow"));
+		UMaterialInterface* GlowBase = LoadCached<UMaterialInterface>(TEXT("/Game/Arena/FX/M_WeaponGlow.M_WeaponGlow"));
 		if (GlowBase)
 		{
 			UMaterialInstanceDynamic* Glow = UMaterialInstanceDynamic::Create(GlowBase, GunMesh);
 			const FLinearColor C = StatsOf(Type).Color;
 			Glow->SetVectorParameterValue(TEXT("Color"), C);
+			if (Anim) // detailed models: a faint rim, or the outline swallows them
+			{
+				for (const TCHAR* P : { TEXT("Intensity"), TEXT("Base") })
+				{
+					float Was = 0.f;
+					if (GlowBase->GetScalarParameterValue(FName(P), Was)) Glow->SetScalarParameterValue(P, Was * 0.14f);
+				}
+			}
 			// Strength (Intensity, Base) comes from M_WeaponGlow's defaults so it can be tuned in the editor.
 			GunMesh->SetOverlayMaterial(Glow);
 		}
-		UE_LOG(LogArenaWeapons, Log, TEXT("Weapon model %s: scale %.3f barrel %s up %s"),
-			*SM->GetName(), Scale, *Barrel.ToCompactString(), *Up.ToCompactString());
 	}
 
 	// Energy fists (Melee Gloves): an aura on each hand.
@@ -243,30 +264,12 @@ void UArenaWeaponComponent::RefreshWeaponModel()
 			}
 		}
 	}
+}
 
-	// Flamethrower: one persistent fire stream at the nozzle, switched on while firing.
-	if (FlameStream)
-	{
-		FlameStream->DestroyComponent();
-		FlameStream = nullptr;
-	}
-	if (Type == EArenaWeapon::Flamethrower && SM)
-	{
-		if (UNiagaraSystem* Sys = LoadCached<UNiagaraSystem>(V.Muzzle))
-		{
-			FlameStream = UNiagaraFunctionLibrary::SpawnSystemAttached(Sys, GunMesh, NAME_None, GunTipLocal, FRotator::ZeroRotator,
-				FVector(1.f), EAttachLocation::KeepRelativeOffset, false, ENCPoolMethod::None, false);
-			if (FlameStream)
-			{
-				// World-aligned, fixed size: the Direction parameter is then the aim direction whatever the system's space.
-				FlameStream->SetUsingAbsoluteRotation(true);
-				FlameStream->SetUsingAbsoluteScale(true);
-				FlameStream->SetWorldRotation(FRotator::ZeroRotator);
-				FlameStream->SetWorldScale3D(FVector(V.MuzzleScale));
-				FlameStream->Deactivate();
-			}
-		}
-	}
+UDrogHeroAnim* UArenaWeaponComponent::HeroAnim() const
+{
+	const ACharacter* Char = Cast<ACharacter>(GetOwner());
+	return Char && Char->GetMesh() ? Cast<UDrogHeroAnim>(Char->GetMesh()->GetAnimInstance()) : nullptr;
 }
 
 FVector UArenaWeaponComponent::GunTip() const
@@ -340,8 +343,12 @@ void UArenaWeaponComponent::ShotFX(EArenaWeapon Type, const FLinearColor& Color,
 		SpawnFX(V.Smoke, Tip, Rot, V.MuzzleScale * 0.8f * Scale);
 	}
 	// Fast weapons re-trigger the recoil at most ~8 times a second so it reads as a kick, not a freeze.
+	if (HeroBody) HeroBody->Kick(V.Kick);
+	UDrogHeroAnim* Anim = HeroAnim();
+	if (Anim && Type != EArenaWeapon::Gloves) Anim->Kick();
 	const float T = Now();
-	if (V.FireAnim && T - LastFireAnim > 0.12f)
+	// Guns kick through UArenaHeroBody; the Revenant's gunslinger animations are only for the fists.
+	if (!Anim && Type == EArenaWeapon::Gloves && V.FireAnim && T - LastFireAnim > 0.12f)
 	{
 		LastFireAnim = T;
 		PlayAnim(V.FireAnim, V.AnimRate, 0.04f);
@@ -359,31 +366,9 @@ void UArenaWeaponComponent::BeamFX(EArenaWeapon Type, const FVector& Start, cons
 	TimedFXEnd.Last() = Now() + Life; // SpawnFX already tracks it
 }
 
-bool UArenaWeaponComponent::LaserFX(int32 Index, bool bOn, const FVector& Start, const FVector& End, const FLinearColor& Color)
+void UArenaWeaponComponent::KickHero()
 {
-	if (Index < 0 || Index >= 3) return false;
-	TObjectPtr<UNiagaraComponent>& L = LaserNS[Index];
-	if (!bOn)
-	{
-		if (L && L->IsActive()) L->Deactivate();
-		return false;
-	}
-	const FArenaWeaponVisual& V = ArenaWeaponVisuals::Get(EArenaWeapon::Laser);
-	if (!L)
-	{
-		UNiagaraSystem* Sys = LoadCached<UNiagaraSystem>(V.Beam);
-		if (!Sys) return false;
-		L = UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Sys, Start, FRotator::ZeroRotator, FVector(V.BeamWidth), false, true,
-			ENCPoolMethod::None);
-		if (!L) return false;
-	}
-	const float W = FMath::Max(0.05f, V.BeamWidth);
-	L->SetWorldLocation(Start);
-	L->SetVariableVec3(TEXT("LaserEnd"), (End - Start) / W);
-	ColorFX(L, Glow(Color));
-	if (!L->IsActive()) L->Activate(true);
-	LaserSeen[Index] = Now();
-	return true;
+	if (UDrogHeroAnim* Anim = HeroAnim()) Anim->Kick();
 }
 
 void UArenaWeaponComponent::ExplosionFX(EArenaWeapon Type, const FVector& Center, float Radius, const FLinearColor& Color)
@@ -406,18 +391,20 @@ void UArenaWeaponComponent::AttachTrail(AArenaProjectile* Projectile, EArenaWeap
 	if (C && V.bTrailColor) ColorFX(C, Glow(Color));
 }
 
-void UArenaWeaponComponent::SetFlame(bool bOn)
+void UArenaWeaponComponent::SetFlame(bool bOn, float Dt)
 {
-	if (!FlameStream) return;
-	if (bOn)
+	if (!Flame)
 	{
-		FlameStream->SetVariableVec3(TEXT("Direction"), AimDir + FVector(0.f, 0.f, 0.12f));
-		if (!FlameStream->IsActive()) FlameStream->Activate(true);
+		if (!bOn || !GetWorld()) return;
+		FActorSpawnParameters P;
+		P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		Flame = GetWorld()->SpawnActor<AArenaFlame>(AArenaFlame::StaticClass(), FTransform(GunTip()), P);
+		if (!Flame) return;
 	}
-	else if (FlameStream->IsActive())
-	{
-		FlameStream->Deactivate();
-	}
+	const FArenaWeaponStats St = StatsOf(EArenaWeapon::Flamethrower);
+	const FVector Tip = GunTip();
+	// The damage cone starts at the hero, the fire at the nozzle.
+	Flame->Feed(Dt, bOn, Tip, AimDir, FMath::Max(150.f, St.Range - FVector::Dist2D(Tip, GetOwner()->GetActorLocation())), St.Spread);
 }
 
 // ============================================================================ per frame
@@ -429,14 +416,35 @@ void UArenaWeaponComponent::TickVisuals(float Dt)
 	{
 		RefreshWeaponModel();
 	}
-	const float T = Now();
-	SetFlame(!IsPlayerDead() && S.Type == EArenaWeapon::Flamethrower && T < FlameUntil);
-
-	for (int32 i = 0; i < 3; ++i)
+	if (!Wardrobe)
 	{
-		if (LaserNS[i] && T - LaserSeen[i] > 0.05f) LaserFX(i, false, FVector::ZeroVector, FVector::ZeroVector, FLinearColor::White);
+		ACharacter* Char = Cast<ACharacter>(GetOwner());
+		if (Char && Char->GetMesh() && Char->GetMesh()->GetSkeletalMeshAsset())
+		{
+			Wardrobe = NewObject<UArenaWardrobe>(Char, TEXT("DrogunzWardrobe"));
+			Wardrobe->SetupAttachment(Char->GetMesh());
+			Wardrobe->RegisterComponent();
+			Wardrobe->Setup(Char->GetMesh());
+		}
 	}
+	else if (S.bValid) Wardrobe->ShowGun(S.Type, GunMesh);
+	if (UDrogHeroAnim* Anim = HeroAnim())
+	{
+		Anim->bDead = IsPlayerDead();
+		const bool bRound = StatsOf(S.Type).Reload == EArenaReloadStyle::PerRound;
+		Anim->SetReload(S.bValid && S.bReloading && !IsPlayerDead(), (Now() - S.ReloadStart) / FMath::Max(0.05f, S.ReloadEnd - S.ReloadStart), bRound);
+		const float HP = GetHealthNow();
+		if (SeenHealth >= 0.f && HP < SeenHealth - 1.f) Anim->Hit();
+		SeenHealth = HP;
+	}
+	if (HeroBody) { HeroBody->bRelaxed = IsPlayerDead(); HeroBody->Aim = AimDir; }
+	const float T = Now();
+	SetFlame(!IsPlayerDead() && S.Type == EArenaWeapon::Flamethrower && T < FlameUntil, Dt);
 
+	if (BeamFrame + 1 < GFrameCounter)
+	{
+		for (TObjectPtr<AArenaFX>& Beam : LaserBeams) if (Beam && !Beam->IsHidden()) Beam->SetActorHiddenInGame(true);
+	}
 	for (int32 i = TimedFX.Num() - 1; i >= 0; --i)
 	{
 		if (!TimedFX[i] || T >= TimedFXEnd[i])

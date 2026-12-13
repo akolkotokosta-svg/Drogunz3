@@ -100,6 +100,50 @@ void UArenaProgressionSubsystem::CheckWeaponUnlocks(bool bAnnounce)
 	}
 }
 
+bool UArenaProgressionSubsystem::IsWeaponMastered(EArenaWeapon Weapon) const
+{
+	return Profile && Profile->MasteredWeapons.Contains(WeaponId(Weapon));
+}
+
+void UArenaProgressionSubsystem::CheckMasteredWeapons()
+{
+	const UArenaWeaponComponent* W = UArenaWeaponComponent::OfPlayer(RunWorld.Get());
+	if (!Profile || !W) return;
+	for (int32 i = 0; i < (int32)EArenaWeapon::Count; ++i)
+	{
+		const EArenaWeapon Type = (EArenaWeapon)i;
+		if (W->MasteryOf(Type) < ArenaWeaponData::MaxLevel || IsWeaponMastered(Type)) continue;
+		Profile->MasteredWeapons.Add(WeaponId(Type));
+		FString Reward;
+		for (const FWeaponUnlockDef& D : WeaponUnlockDefs())
+		{
+			if (Profile->UnlockedWeapons.Contains(WeaponId(D.Weapon))) continue;
+			Profile->UnlockedWeapons.Add(WeaponId(D.Weapon));
+			Reward = TEXT("Weapon: ") + ArenaWeaponData::Get(D.Weapon).Name;
+			Run.Unlocks.Add(Reward);
+			break;
+		}
+		if (Reward.IsEmpty()) // everything is unlocked already
+		{
+			GiveShards(60);
+			Run.BonusShards += 60;
+			Reward = TEXT("+60 SHARDS");
+		}
+		Toast(FString::Printf(TEXT("%s MASTERED   %s"), *ArenaWeaponData::Get(Type).Name, *Reward), FLinearColor(1.f, 0.8f, 0.2f));
+		SaveProfile();
+	}
+}
+
+bool UArenaProgressionSubsystem::SpendInRun(const UObject* Context, int32 Amount)
+{
+	const UWorld* World = Context ? Context->GetWorld() : nullptr;
+	UGameInstance* GI = World ? World->GetGameInstance() : nullptr;
+	UArenaProgressionSubsystem* P = GI ? GI->GetSubsystem<UArenaProgressionSubsystem>() : nullptr;
+	if (!P || Amount <= 0 || !P->SpendShards(Amount)) return false;
+	P->GiveShards(0); // the HUD shows the new total
+	return true;
+}
+
 bool UArenaProgressionSubsystem::SpendShards(int32 Amount)
 {
 	UGameInstance* GI = GetGameInstance();

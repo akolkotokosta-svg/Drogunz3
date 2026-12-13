@@ -1,0 +1,53 @@
+// TEMPORARY test: -herotest
+#include "CoreMinimal.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
+#include "Containers/Ticker.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "Engine/PointLight.h"
+#include "Components/PointLightComponent.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Paths.h"
+#include "Misc/App.h"
+#include "UnrealClient.h"
+static struct FHeroTest
+{
+	float T = 0; TWeakObjectPtr<ACameraActor> Cam;
+	FHeroTest()
+	{
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float Dt)
+		{
+			static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("herotest"));
+			if (!bOn) return false;
+			UWorld* W = nullptr;
+			if (GEngine) for (const FWorldContext& C : GEngine->GetWorldContexts()) if (C.WorldType == EWorldType::Game) W = C.World();
+			APlayerController* PC = W ? W->GetFirstPlayerController() : nullptr;
+			ACharacter* Ch = PC ? Cast<ACharacter>(PC->GetPawn()) : nullptr;
+			if (!Ch) return true;
+			T += Dt;
+			static float R = 0; R += FApp::GetDeltaTime();
+			if (R < 12.f) return true;
+			const float P = R - 12.f; static TWeakObjectPtr<APawn> Nest; static float SY = 0; static bool b0 = false, b1 = false, b2 = false; static FVector At;
+			auto SetF = [&](AActor* A, const TCHAR* Nm, double V) { if (FDoubleProperty* D = FindFProperty<FDoubleProperty>(A->GetClass(), Nm)) D->SetPropertyValue_InContainer(A, V); };
+			if (!b0) { b0 = true; PC->ConsoleCommand(TEXT("Dev.God 1")); PC->ConsoleCommand(TEXT("Arena.GiveWeapon SMG")); for (float y = -700; y < 701; y += 100) { FHitResult H; bool bBad = false; for (float dy = -90; dy <= 90; dy += 45) bBad |= W->LineTraceSingleByObjectType(H, FVector(1550, y + dy, 90), FVector(2150, y + dy, 90), FCollisionObjectQueryParams(ECC_WorldStatic)); if (!bBad) { SY = y; break; } } At = FVector(1960, SY, 95);
+				FActorSpawnParameters SP; SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn; Nest = W->SpawnActor<APawn>(LoadClass<APawn>(nullptr, TEXT("/Game/Arena/Blueprints/BP_SpawnNest.BP_SpawnNest_C")), At, FRotator::ZeroRotator, SP); if (Nest.IsValid()) Nest->SpawnDefaultController(); }
+			if (!b1 && P > .5f && Nest.IsValid()) { b1 = true; SetF(Nest.Get(), TEXT("Health"), 9000); SetF(Nest.Get(), TEXT("MaxHP"), 9000); }
+			{ TArray<AActor*> Q; UGameplayStatics::GetAllActorsOfClass(W, APawn::StaticClass(), Q); static TSet<FString> Names; for (AActor* A : Q) if (A != Ch && A->GetName().Contains(TEXT("Enemy"))) { if (Nest.IsValid() && !Names.Contains(A->GetName())) { Names.Add(A->GetName()); UE_LOG(LogTemp, Display, TEXT("SK_Hero new %s at %.2f dist %.0f"), *A->GetName(), P, FVector::Dist2D(A->GetActorLocation(), Nest->GetActorLocation())); } if (FVector::Dist2D(A->GetActorLocation(), Ch->GetActorLocation()) < 200 || P < 6) A->CustomTimeDilation = .05f; } }
+			if (Nest.IsValid()) { At = Nest->GetActorLocation(); }
+			Ch->SetActorLocation(FVector(1650, SY, Ch->GetActorLocation().Z));
+			PC->ConsoleCommand(FString::Printf(TEXT("Arena.Aim %f"), (At - Ch->GetActorLocation()).Rotation().Yaw)); PC->ConsoleCommand((P > 4 && P < 6.2f) || P > 15 ? TEXT("Arena.Fire 1") : TEXT("Arena.Fire 0"));
+			if (!b2 && P > 15.f && Nest.IsValid()) { b2 = true; SetF(Nest.Get(), TEXT("Health"), 30); }
+			static float Died = -1; if (b2 && Died < 0 && !Nest.IsValid()) Died = P;
+			static const float Tm[] = { 2.f, 2.35f, 2.7f, 4.4f, 5.f, 5.6f, 8.f, 10.f, 14.f }; static int32 Sn = 0;
+			const float Dm[] = { .12f, .3f, 1.5f };
+			auto Snap = [&]() { FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("%s/hero_%02d.png"), *FPaths::ProjectSavedDir(), Sn), false, false); if (Nest.IsValid()) UE_LOG(LogTemp, Display, TEXT("SK_Hero shot %d hp loc %s"), Sn, *Nest->GetActorLocation().ToCompactString()); ++Sn; };
+			if (Sn < 9) { if (P > Tm[Sn]) Snap(); } else if (Sn < 12) { if (Died > 0 && P > Died + Dm[Sn - 9]) Snap(); }
+			if (P > 22.f) { FPlatformMisc::RequestExit(false); return false; }
+			return true;
+		}));
+	}
+} GHeroTest;

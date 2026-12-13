@@ -11,7 +11,17 @@
 struct FArenaWeaponVisual
 {
 	const TCHAR* Mesh = nullptr;     // static mesh in the hand (null = energy fists)
-	float Length = 60.f;             // target length in cm (the model is scaled to it)
+	const TCHAR* Mag = nullptr;      // its magazine, when that is a model of its own
+	float Length = 60.f;             // target length in cm in the world (the model is scaled to it)
+	// Points on the model, (Y along the barrel, Z up) in model units:
+	FVector2D Grip = FVector2D::ZeroVector; // middle of the handle: sits in the gun hand's palm
+	FVector2D Fore = FVector2D::ZeroVector; // where the free hand holds it (two-handed weapons)
+	FVector2D Tip = FVector2D::ZeroVector;  // muzzle
+	bool bTwoHanded = false;
+	bool bShoulder = false; // two-handed: stock against the right shoulder, else held at the hip
+	float Side = 9.f;       // hip hold: how far to the right of the body's middle
+	float Raise = -30.f;    // hip hold: palm above (below) the shoulders
+	float Kick = 1.f;                          // recoil of the two-handed hold
 	const TCHAR* FireAnim = nullptr; // Revenant anim sequence (upper body slot)
 	float AnimRate = 1.f;
 	const TCHAR* Muzzle = nullptr;   // Niagara at the muzzle on each shot

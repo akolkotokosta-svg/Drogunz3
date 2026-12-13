@@ -3,6 +3,7 @@
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "EngineUtils.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/ProjectileMovementComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -86,7 +87,9 @@ void AArenaProjectile::Launch(const FVector& Velocity, float Gravity, float InLi
 	// Visuals: emissive core + stretched tracer sheet, same look as BP_Projectile.
 	const bool bOrb = Radius > 0.f || PassDamageFraction > 0.f;
 	Core->SetStaticMesh(LoadCached(SphereCache, TEXT("/Engine/BasicShapes/Sphere.Sphere")));
-	Core->SetRelativeScale3D(FVector(0.12f * VisualScale));
+	Core->SetRelativeScale3D(WeaponType == EArenaWeapon::Rocket
+		? FVector(0.2f, 0.05f, 0.05f) * VisualScale // a slim rocket, not a ball
+		: FVector(0.12f * VisualScale));
 	if (UMaterialInterface* Mat = LoadCached(EmissiveCache, TEXT("/Game/Arena/Materials/M_Emissive_Master.M_Emissive_Master")))
 	{
 		UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(Mat, this);
@@ -133,6 +136,14 @@ void AArenaProjectile::Tick(float DeltaSeconds)
 		return;
 	}
 	Age += DeltaSeconds;
+	if (bStuck)
+	{
+		APawn* E = StuckTo.Get();
+		const bool bGone = !E || E->IsActorBeingDestroyed();
+		if (!bGone) SetActorLocation(E->GetActorLocation() + StuckOffset);
+		if (bGone || Age >= Fuse) Finish(GetActorLocation(), true);
+		return;
+	}
 	const FVector Now = GetActorLocation();
 
 	UArenaWeaponComponent* W = Weapon.Get();
@@ -178,7 +189,7 @@ void AArenaProjectile::Tick(float DeltaSeconds)
 			if (PullTimer <= 0.f)
 			{
 				PullTimer = 0.1f;
-				W->PullEnemies(Now, 480.f, 330.f);
+				W->PullEnemies(Now, PullRadius, PullStrength);
 			}
 		}
 	}
@@ -209,6 +220,11 @@ void AArenaProjectile::HitEnemy(APawn* Enemy, const FVector& Where)
 		W->DealHit(Enemy, Damage * PassDamageFraction, false, WeaponType, this, LastLocation, Knockback * 0.3f, BurnDps, BurnTime);
 		return;
 	}
+	if (bSticky && Fuse > 0.f)
+	{
+		Stick(Enemy);
+		return;
+	}
 	if (Radius > 0.f && bDetonateOnEnemy)
 	{
 		Finish(Where, true);
@@ -221,6 +237,16 @@ void AArenaProjectile::HitEnemy(APawn* Enemy, const FVector& Where)
 		return;
 	}
 	Finish(Where, false);
+}
+
+void AArenaProjectile::Stick(APawn* Enemy)
+{
+	bStuck = true;
+	StuckTo = Enemy;
+	StuckOffset = (GetActorLocation() - Enemy->GetActorLocation()).GetClampedToMaxSize(70.f);
+	Movement->StopMovementImmediately();
+	Movement->Deactivate();
+	Age = FMath::Max(Age, Fuse - 0.7f); // at most 0.7 s on the target
 }
 
 void AArenaProjectile::OnBounce(const FHitResult& Hit, const FVector& ImpactVelocity)
@@ -278,9 +304,25 @@ void AArenaProjectile::Explode(const FVector& Where)
 	{
 		return;
 	}
-	W->Explode(Where, Radius, Damage, WeaponType, Knockback, Color, BurnDps, BurnTime);
+	APawn* Target = bStuck ? StuckTo.Get() : nullptr;
+	if (Target && !Target->IsActorBeingDestroyed())
+	{
+		// The target takes a direct hit on top of the blast, harder for every other grenade on it.
+		int32 Others = 0;
+		const bool bTogether = W->GigaTierNow(WeaponType) >= 5;
+		for (TActorIterator<AArenaProjectile> It(GetWorld()); It; ++It)
+		{
+			if (*It == this || !It->bStuck || It->bFinished || It->StuckTo.Get() != Target) continue;
+			++Others;
+			if (bTogether) It->Age = It->Fuse;
+		}
+		const float Burst = (0.75f + 0.12f * FMath::Min(Others, 5)) * (bTogether ? 1.5f : 1.f);
+		W->DealHit(Target, Damage * Burst, false, WeaponType, this, Where, 1.f, 0.f, 0.f);
+	}
+	// Grenades put their damage into the target they stick to; the crowd around it gets less than from an orb.
+	W->Explode(Where, Radius, Damage * (bSticky ? 0.65f : 1.f), WeaponType, Knockback, Color, BurnDps, BurnTime);
 	if (ClusterCount > 0)
 	{
-		W->SpawnCluster(WeaponType, Where, ClusterCount, Damage * 0.4f, Radius * 0.55f, Color);
+		W->SpawnCluster(WeaponType, Where, ClusterCount, Damage * (WeaponType == EArenaWeapon::GrenadeLauncher ? 0.06f : 0.18f), Radius * 0.55f, Color);
 	}
 }

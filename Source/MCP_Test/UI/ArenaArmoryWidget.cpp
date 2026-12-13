@@ -207,7 +207,7 @@ void UArenaArmoryWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 		RemoveFromParent();
 		return;
 	}
-	if (Action >= 0 && Action <= 3)
+	if (Action >= 0 && Action <= 4)
 	{
 		if (W->NeedsReplaceChoice(Action))
 		{

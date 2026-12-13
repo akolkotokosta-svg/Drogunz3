@@ -13,6 +13,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "ArenaWeaponTypes.h"
+#include "ArenaCards.h"
 #include "ArenaWeaponComponent.generated.h"
 
 class ACharacter;
@@ -31,7 +32,8 @@ class AArenaProjectile;
 /** One card in the armory. */
 struct FArenaArmoryOffer
 {
-	enum class EKind : uint8 { NewWeapon, Empower, Giga };
+	enum class EKind : uint8 { NewWeapon, Empower, Giga, Spec, Keep };
+	int32 Spec = 0;
 	EKind Kind = EKind::NewWeapon;
 	EArenaWeapon Type = EArenaWeapon::Pistol;
 	int32 Variant = 0;
@@ -49,6 +51,8 @@ class MCP_TEST_API UArenaWeaponComponent : public UActorComponent
 	GENERATED_BODY()
 
 public:
+	/** What an enemy is suffering from right now (its body shows it). */
+	struct FArenaStatus StatusOf(const AActor* Target) const;
 	UArenaWeaponComponent();
 
 	// ---- Blueprint API ----
@@ -146,7 +150,7 @@ public:
 	int32 GigaRequirement(int32 Tier) const;
 	int32 GetArmoryRerolls() const { return ArmoryRerolls; }
 	/** Rolls new armory offers (Shard Shop boost). */
-	bool RerollArmory();
+	bool RerollArmory(bool bPay = false);
 	/** "SHOTGUN LV2 + PISTOL LV0" */
 	FString DescribeLoadout() const;
 
@@ -158,6 +162,40 @@ public:
 	/** Player bonuses from level-up cards and upgrades (damage, fire rate, projectiles, bounces, HP, speed). */
 	FString DescribeCards() const;
 	void ShowToast(const FString& Text, const FLinearColor& Color) { Toast(Text, Color); }
+
+	// ---- Endless cards, Giga Mode (ArenaWeaponCards.cpp) ----
+	static UArenaWeaponComponent* OfPlayer(const UWorld* World);
+	bool IsEndless() const { return bEndlessRun; }
+	/** Rolls the cards for a card screen that just opened (once per screen). */
+	void PrepareCardOffer(UObject* CardWidget);
+	const TArray<EArenaCard>& GetCardOffer() const { return CardOffer; }
+	int32 GetOfferSerial() const { return OfferSerial; }
+	int32 GetCardRerolls() const { return CardRerolls; }
+	/** Rerolls the cards: free ones first, then for shards (only with bPay). */
+	bool RerollCardOffer(bool bPay = false);
+	/** Shards the next card reroll costs, 0 = a free one is left. */
+	int32 CardRerollPrice() const;
+	int32 ArmoryRerollPrice() const { return ArmoryRerolls > 0 ? 0 : 40 * (1 + PaidArmory); }
+	bool HasSchoolBonus(EArenaSchool S, int32 Step) const { return SchoolBonus(S, Step); }
+	int32 GigaTierNow(EArenaWeapon Type) const { return GigaTierOf(Type); }
+	int32 MasteryOf(EArenaWeapon Type) const { return ProgressOf(Type).Level; }
+	bool ChooseCard(int32 Index);
+	void TakeCard(EArenaCard Id);
+	int32 CardTier(EArenaCard Id) const;
+	int32 SchoolPoints(EArenaSchool S) const;
+	FString DescribeDeck() const;
+	void FillGiga() { GigaCharge = 1.f; }
+	/** Milestone cards only show up once unlocked. */
+	bool IsCardUnlocked(EArenaCard Id) const;
+	/** Run start rewards: a random card of a rarity (1 rare, 2 epic, 3 legendary). */
+	void TakeRandomCard(int32 Rarity);
+	void AddCardRerolls(int32 Count) { CardRerolls += Count; }
+	/** Highest mastery level and Giga tier of any weapon this run. */
+	void GetBestProgress(int32& OutLevel, int32& OutTier) const;
+	/** Balance testing: forget all cards and weapon progress / draw and take cards as a player would. */
+	void DevResetBuild(EArenaWeapon Weapon, int32 Level, int32 GigaTier);
+	void DevDraw(int32 Picks);
+	float GetGigaCharge() const { return GigaCharge; }
 
 	// Debug (console: Arena.GiveWeapon, Arena.Armory, Arena.WeaponLevel, Arena.Giga, Arena.Variant)
 	void DebugSetLevel(int32 Level);
@@ -214,6 +252,11 @@ private:
 	void MeleeArc(const FArenaWeaponStats& St, float Damage, float Range, float HalfAngleDeg, float Knock, bool bCrit);
 
 	/** Enemies along a line, nearest first. Stops at the first wall unless bThroughWalls. */
+	/** An instant shot (sniper, rail, laser) that can bounce. Points = the corners of its path; Hits = enemy and how often the shot had bounced by then.
+	 *  bSeek: after a bounce it turns to an enemy it can see, and it also bounces off the enemy that used up its pierce. */
+	struct FShotHit { TWeakObjectPtr<APawn> Enemy; int32 Bounce = 0; };
+	void TraceShot(const FVector& Start, const FVector& Dir, float Range, float Width, bool bThroughWalls, int32 MaxHits, int32 Bounces, bool bSeek,
+		TArray<FVector>& OutPoints, TArray<FShotHit>& OutHits) const;
 	void LineHits(const FVector& Start, const FVector& Dir, float Range, float Width, bool bThroughWalls,
 		TArray<APawn*>& OutHits, FVector& OutEnd) const;
 	bool HasLineOfSight(const FVector& From, const FVector& To) const;
@@ -281,6 +324,16 @@ private:
 	TArray<FPendingBlast> PendingBlasts;
 	int32 BlastDepth = 0;
 	float LifestealBudget = 0.f;
+	float KillHealBudget = 10.f;
+	float EnemyScale = 1.f;   // HP of a plain enemy now, compared to the first room
+	float NovaReadyAt = 0.f;
+	int32 PaidRerolls = 0, PaidArmory = 0;
+	TMap<TWeakObjectPtr<AActor>, float> FreezeReady;
+	TWeakObjectPtr<AActor> RunDirector;
+	struct FBossFight { float Budget = 0.15f, Time = -1.f, ShieldUntil = -1.f, PulseAt = 0.f; int32 Phase = 0; };
+	TMap<TWeakObjectPtr<AActor>, FBossFight> BossFights;
+	float LimitBossDamage(AActor* Target, float Damage);
+	void TickBosses();
 
 	// Boss watch
 	bool bBossSeen = false;
@@ -294,7 +347,7 @@ private:
 	int32 ArmoryRerolls = 0;
 
 	UPROPERTY()
-	TObjectPtr<AArenaFX> LaserBeams[3];
+	TArray<TObjectPtr<AArenaFX>> LaserBeams; // one per straight piece of beam (bounces add pieces)
 
 	UPROPERTY()
 	TObjectPtr<UArenaWeaponHUD> Hud;
@@ -330,20 +383,35 @@ private:
 	void ShotFX(EArenaWeapon Type, const FLinearColor& Color, float Scale = 1.f);
 	void BeamFX(EArenaWeapon Type, const FVector& Start, const FVector& End, const FLinearColor& Color, float Width, float Life);
 	void ExplosionFX(EArenaWeapon Type, const FVector& Center, float Radius, const FLinearColor& Color);
-	bool LaserFX(int32 Index, bool bOn, const FVector& Start, const FVector& End, const FLinearColor& Color);
-	void SetFlame(bool bOn);
+	void KickHero();
+	void SetFlame(bool bOn, float Dt);
+	void KeepInside();
 
 	UPROPERTY()
 	TObjectPtr<UStaticMeshComponent> GunMesh;
 
+	/** The magazine of weapons that swap one (bone weapon_mag). */
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMeshComponent> MagMesh;
+
+	UPROPERTY(Transient)
+	TObjectPtr<class USkeletalMeshComponent> GloveMesh;
+
+	/** Second hand on two-handed weapons, and the hair. */
+	UPROPERTY(Transient)
+	TObjectPtr<class UArenaHeroBody> HeroBody;
+
+	/** The new hero's animation (SK_Drogunz); null while the old hero is used. */
+	class UDrogHeroAnim* HeroAnim() const;
+	float SeenHealth = -1.f;
+	float GetHealthNow() const;
+
 	UPROPERTY()
-	TObjectPtr<UNiagaraComponent> FlameStream;
+	TObjectPtr<class AArenaFlame> Flame;
 
 	UPROPERTY()
 	TObjectPtr<UNiagaraComponent> FistAura[2];
 
-	UPROPERTY()
-	TObjectPtr<UNiagaraComponent> LaserNS[3];
 
 	UPROPERTY()
 	TArray<TObjectPtr<UNiagaraComponent>> TimedFX;
@@ -372,8 +440,67 @@ private:
 	bool bEndlessRun = false;
 	UPROPERTY()
 	TObjectPtr<UUserWidget> RunOverlay;
-	float LaserSeen[3] = { -1.f, -1.f, -1.f };
+	TSet<TWeakObjectPtr<APawn>> TumorNests; // spawn nests that already have their tumor
+	UPROPERTY()
+	TSubclassOf<APawn> NestClass;
+	UPROPERTY()
+	TObjectPtr<class UArenaWardrobe> Wardrobe;
+	TSet<TWeakObjectPtr<APawn>> Bodies; // enemies that already have their monster body
+	TMap<TWeakObjectPtr<AActor>, float> Bleeds, Shocks; // shown on the body until then
+	uint64 BeamFrame = 0; // last frame the laser fired; its beams are hidden as soon as it stops for any reason
 	float LastFireAnim = -1.f;
 	FString AppliedTune;
 	TMap<TWeakObjectPtr<AActor>, TWeakObjectPtr<UNiagaraComponent>> BurnFX;
+
+	// ---- Endless cards, mastery procs, Giga Mode (2026-12-07, ArenaWeaponCards.cpp) ----
+	struct FTimedSpot { FVector Where; float Until; };
+	float CardValue(EArenaCard Id, float V1, float V2, float V3) const;
+	bool SchoolBonus(EArenaSchool S, int32 Step) const;
+	void RecalcCards();
+	void ApplyPlayerCard(int32 BlueprintId);
+	void GainMastery(int32 Levels);
+	float MasteryXPMult() const;
+	void RollCardOffer();
+	float Power();
+	void ProcHit(AActor* Target, float Damage);
+	void ProcBlast(const FVector& Where, float Radius, float Damage, const FLinearColor& Color);
+	float LightningMult() const;
+	void Lightning(const FVector& From, AActor* First, float Damage, int32 Targets);
+	void FreezeEnemy(AActor* Target, float Duration);
+	bool IsFrozen(const AActor* Target) const;
+	float CardHitMult(AActor* Target, float HP, float MaxHP, bool bCrit, EArenaWeapon Weapon, const FArenaWeaponStats& St, const FVector& From, bool bBoss);
+	void CardAfterHit(AActor* Target, const FVector& Where, float Damage, float HPBefore, bool bCrit, const FArenaWeaponStats& St, bool bKilled);
+	void CardOnKill(AActor* Target, const FVector& Where, float HitDamage, EArenaWeapon Weapon);
+	void CardOnShot(const FArenaWeaponStats& St);
+	void CardOnDash(const FVector& Start);
+	void CardOnHurt(float Lost);
+	void OnGigaPressed();
+	void RefreshHelpers();
+	void TickCards(float Dt);
+
+	int32 CardTiers[(int32)EArenaCard::Count] = {};
+	int32 SchoolSteps[(int32)EArenaSchool::Count] = {};
+	FArenaWeaponMods CardMods;
+	TArray<EArenaCard> CardOffer;
+	TWeakObjectPtr<UObject> OfferWidget;
+	int32 OfferSerial = 0, CardRerolls = 2;
+	bool bCardTaken = false, bBossOffer = false;
+
+	int32 ProcDepth = 0;
+	bool bDerivedHit = false; // damage that comes from another hit already carries the card bonuses
+	float PowerNow = 60.f, PowerTime = -1.f;
+	bool bHomingShot = false;
+	TMap<EArenaWeapon, int32> WeaponKills;
+	int32 KillFrenzy = 0, RageStacks = 0, RingShots = 0, MissileKills = 0, PendingMissiles = 0, DroneTurn = 0;
+	float KillFrenzyUntil = -1.f, RageUntil = -1.f, AmbushUntil = -1.f, SwapBonusUntil = -1.f, TrailUntil = -1.f;
+	float StaticReadyAt = 0.f, OverloadReadyAt = 0.f, BarrierReadyAt = 0.f, BloodNovaReadyAt = 0.f, TrailDropAt = 0.f, FlameTickAt = 0.f, ShieldTickAt = 0.f,
+		MeteorAt = 0.f, GigaMeteorAt = 0.f, NovaAt = 0.f, ThunderAt = 0.f, TeslaAt = 0.f, MineAt = 0.f, MineBlinkAt = 0.f, MissileAt = 0.f, BladeTickAt = 0.f, DroneAt = 0.f, GigaGlowAt = 0.f;
+	float LastHealth = -1.f, LastDash = -100.f, MarkBonus = 0.f;
+	float GigaCharge = 0.f, GigaStart = -1.f, GigaUntil = -1.f;
+	TMap<TWeakObjectPtr<AActor>, float> Marks, Frozen, BladeHits;
+	TArray<FTimedSpot> Flames, Clones, MineSpots;
+	TSet<TWeakObjectPtr<AActor>> Toughened;
+	TMap<TWeakObjectPtr<AActor>, float> NewEnemies;
+	UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> BladeMeshes;
+	UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> DroneMeshes;
 };

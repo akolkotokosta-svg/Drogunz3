@@ -119,7 +119,7 @@ namespace ArenaWeaponData
 			S(TEXT("25% faster reload"), FMx().Reload(0.75f)),
 			S(TEXT("EXECUTE: enemies under 15% HP die"), FMx().Execute(0.15f)),
 			TEXT("SHOCK SHELL"), TEXT("every shot also blasts a shockwave around you"),
-			TEXT("6 shells. +15% damage."), FMx().Mag(2).Dmg(1.15f),
+			TEXT("6 shells."), FMx().Mag(2),
 			TEXT("+4 pellets per shell, +15% damage."), FMx().Pellets(4).Dmg(1.15f));
 
 		Add(W(EArenaWeapon::Sniper),
@@ -128,7 +128,7 @@ namespace ArenaWeaponData
 			S(TEXT("+20% fire rate"), FMx().Rate(0.83f)),
 			S(TEXT("CHAIN: crits arc to 2 enemies"), FMx().Chain(2)),
 			TEXT("HEADHUNTER"), TEXT("kills refund the round and reset the cooldown"),
-			TEXT("Kill blasts 30% stronger. +20% damage."), FMx().KillBlast(0.3f).Dmg(1.2f),
+			TEXT("Kill blasts 30% stronger. +8% damage."), FMx().KillBlast(0.3f).Dmg(1.08f),
 			TEXT("Fires 2 piercing shots in a fan."), FMx().Proj(1));
 
 		Add(W(EArenaWeapon::Minigun),
@@ -145,9 +145,9 @@ namespace ArenaWeaponData
 			S(TEXT("FROST: the beam slows for 0.4 s"), FMx().Frost(0.4f)),
 			S(TEXT("20% less heat"), FMx().Heat(0.8f)),
 			S(TEXT("EXECUTE: enemies under 12% HP die"), FMx().Execute(0.12f)),
-			TEXT("FOCUS"), TEXT("beam damage ramps to x2 over 2 s of firing"),
-			TEXT("Prism beams hit 35% harder."), FMx().Dmg(1.35f),
-			TEXT("Prism beams burn and hit 25% harder."), FMx().Burn(20.f).Dmg(1.25f));
+			TEXT("FOCUS"), TEXT("beam damage ramps to x1.5 over 2 s of firing"),
+			TEXT("Prism beams hit 10% harder."), FMx().Dmg(1.1f),
+			TEXT("Prism beams burn and hit 5% harder."), FMx().Burn(20.f).Dmg(1.05f));
 
 		Add(W(EArenaWeapon::Rocket),
 			S(TEXT("+20% blast radius"), FMx().Radius(1.2f)),
@@ -192,7 +192,7 @@ namespace ArenaWeaponData
 			S(TEXT("BLEED: orbs make enemies bleed for 20%"), FMx().Bleed(0.2f)),
 			TEXT("EVENT HORIZON"), TEXT("orbs explode when they fade"),
 			TEXT("Orbs hit 25% harder."), FMx().Dmg(1.25f),
-			TEXT("Kills inside the singularity explode."), FMx().KillBlast(0.4f));
+			TEXT("The singularity reaches 50% further and pulls harder."), FMx().Dmg(1.08f));
 
 		Add(W(EArenaWeapon::Gloves),
 			S(TEXT("+20% damage"), FMx().Dmg(1.2f)),

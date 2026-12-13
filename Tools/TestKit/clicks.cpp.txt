@@ -1,0 +1,86 @@
+// TEMPORARY test: -herotest
+#include "CoreMinimal.h"
+#include "MCP_Test.h"
+#include "ArenaWeaponComponent.h"
+#include "Blueprint/UserWidget.h"
+#include "Containers/Ticker.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "Framework/Application/SlateApplication.h"
+#include "GameFramework/GameUserSettings.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Paths.h"
+#include "UObject/UObjectIterator.h"
+#include "UnrealClient.h"
+#include "Widgets/SWindow.h"
+#include "Widgets/Text/STextBlock.h"
+static void FindText(TSharedRef<SWidget> W, const FString& S, TArray<TSharedRef<SWidget>>& Out)
+{
+	if (W->GetType() == TEXT("STextBlock") && StaticCastSharedRef<STextBlock>(W)->GetText().ToString().StartsWith(S)) Out.Add(W);
+	FChildren* C = W->GetChildren();
+	for (int32 i = 0; C && i < C->Num(); ++i) FindText(C->GetChildAt(i), S, Out);
+}
+static void ClickText(const FString& S, int32 Nth = 0)
+{
+	FSlateApplication& A = FSlateApplication::Get();
+	TArray<TSharedRef<SWidget>> L;
+	for (const TSharedRef<SWindow>& W : A.GetTopLevelWindows()) FindText(W, S, L);
+	UE_LOG(LogArenaWeapons, Log, TEXT("TEST click '%s' found %d"), *S, L.Num());
+	if (!L.IsValidIndex(Nth)) return;
+	const FGeometry& G = L[Nth]->GetTickSpaceGeometry();
+	const FVector2D P = G.LocalToAbsolute(G.GetLocalSize() * 0.5f);
+	TSet<FKey> Down; Down.Add(EKeys::LeftMouseButton);
+	A.ProcessMouseMoveEvent(FPointerEvent(0, 0, P, P, TSet<FKey>(), EKeys::Invalid, 0, FModifierKeysState()));
+	A.ProcessMouseButtonDownEvent(nullptr, FPointerEvent(0, 0, P, P, Down, EKeys::LeftMouseButton, 0, FModifierKeysState()));
+	A.ProcessMouseButtonUpEvent(FPointerEvent(0, 0, P, P, TSet<FKey>(), EKeys::LeftMouseButton, 0, FModifierKeysState()));
+}
+static void LogGfx(const TCHAR* When)
+{
+	auto V = [](const TCHAR* N) { IConsoleVariable* C = IConsoleManager::Get().FindConsoleVariable(N); return C ? C->GetInt() : -1; };
+	UE_LOG(LogArenaWeapons, Log, TEXT("TEST gfx %s: sg.Shadow %d sg.GI %d chosen shadow %d"), When, V(TEXT("sg.ShadowQuality")), V(TEXT("sg.GlobalIlluminationQuality")), GEngine->GetGameUserSettings()->GetShadowQuality());
+}
+static struct FHeroTest
+{
+	float T = 0;
+	FHeroTest()
+	{
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float Dt)
+		{
+			static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("herotest"));
+			if (!bOn) return false;
+			UWorld* W = nullptr;
+			if (GEngine) for (const FWorldContext& C : GEngine->GetWorldContexts()) if (C.WorldType == EWorldType::Game) W = C.World();
+			APlayerController* PC = W ? W->GetFirstPlayerController() : nullptr;
+			if (!PC) return true;
+			UArenaWeaponComponent* A = UArenaWeaponComponent::OfPlayer(W);
+			T += FMath::Min(Dt, 0.1f);
+			static int32 Step = 0; static float Next = 5.f; static bool bShot = false, bFight = false;
+			auto Close = [&](const TCHAR* C) { for (TObjectIterator<UUserWidget> It; It; ++It) if (It->IsInViewport() && It->GetClass()->GetName().Contains(C)) { It->RemoveFromParent(); UGameplayStatics::SetGamePaused(W, false); } };
+			Close(TEXT("Comic"));
+			if (bFight && A) { if (APawn* E = A->FindNearestEnemy(A->GetOwner()->GetActorLocation(), 5000.f)) PC->ConsoleCommand(FString::Printf(TEXT("Arena.Aim %f"), (E->GetActorLocation() - A->GetOwner()->GetActorLocation()).Rotation().Yaw)); PC->ConsoleCommand(FMath::Fmod(T, 1.6f) < 1.4f ? TEXT("Arena.Fire 1") : TEXT("Arena.Fire 0")); }
+			if (T < Next) return true;
+			auto Fn = [&](const TCHAR* Cls, const TCHAR* F) { for (TObjectIterator<UUserWidget> It; It; ++It) if (It->IsInViewport() && It->GetClass()->GetName().Contains(Cls)) if (UFunction* Func = It->FindFunction(F)) { It->ProcessEvent(Func, nullptr); return; } };
+			auto Cmd = [&](const TCHAR* S) { PC->ConsoleCommand(S); };
+			struct FS { const TCHAR* Name; TFunction<void()> Do; float Wait; };
+			const FS S[] = {
+				{ TEXT("rank"), [&] { Cmd(TEXT("Drogunz.HubTab 4")); Fn(TEXT("MainMenu"), TEXT("DoEndless")); }, 2.f },
+				{ TEXT("arsenal"), [&] { ClickText(TEXT("ARSENAL")); }, 1.f },
+				{ TEXT(""), [&] { Cmd(TEXT("Drogunz.GrantPerk all")); for (int32 i = 14; i < 20; ++i) PC->ConsoleCommand(FString::Printf(TEXT("Drogunz.GrantBoost %d"), i)); }, 0.5f },
+				{ TEXT(""), [&] { UGameplayStatics::OpenLevel(W, TEXT("Endless_Main")); }, 10.f },
+				{ TEXT("tab"), [&] { UE_LOG(LogArenaWeapons, Log, TEXT("TEST deck %s"), *A->DescribeDeck()); UE_LOG(LogArenaWeapons, Log, TEXT("TEST rerolls %d giga %.2f %s"), A->GetCardRerolls(), A->GetGigaCharge(), *A->DebugDescribe()); PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Tab, IE_Pressed, 1.f)); }, 1.2f },
+				{ TEXT("four"), [&] { PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Tab, IE_Released, 0.f)); Cmd(TEXT("Dev.Cards")); }, 1.5f },
+				{ TEXT(""), [&] { A->ChooseCard(0); Close(TEXT("UpgradeCards")); UE_LOG(LogArenaWeapons, Log, TEXT("TEST kill 1")); UGameplayStatics::ApplyDamage(A->GetOwner(), 9999, nullptr, nullptr, nullptr); }, 5.f },
+				{ TEXT(""), [&] { UE_LOG(LogArenaWeapons, Log, TEXT("TEST kill 2")); UGameplayStatics::ApplyDamage(A->GetOwner(), 9999, nullptr, nullptr, nullptr); }, 5.f },
+				{ TEXT("dead"), [&] { UE_LOG(LogArenaWeapons, Log, TEXT("TEST kill 3")); UGameplayStatics::ApplyDamage(A->GetOwner(), 9999, nullptr, nullptr, nullptr); }, 5.f },
+			};
+			if (Step >= UE_ARRAY_COUNT(S)) { FPlatformMisc::RequestExit(false); return false; }
+			if (!bShot) { S[Step].Do(); bShot = true; Next = T + S[Step].Wait; return true; }
+			if (*S[Step].Name) FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("%s/hero_%02d_%s.png"), *FPaths::ProjectSavedDir(), Step, S[Step].Name), true, false);
+			bShot = false; ++Step; Next = T + 0.4f;
+			return true;
+		}));
+	}
+} GHeroTest;

@@ -1,0 +1,68 @@
+// TEMPORARY test: -herotest
+#include "CoreMinimal.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
+#include "Containers/Ticker.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "Engine/PointLight.h"
+#include "Components/PointLightComponent.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Paths.h"
+#include "Misc/App.h"
+#include "ArenaWeaponComponent.h"
+#include "ArenaMonster.h"
+#include "EngineUtils.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
+static float SYY = 0;
+#include "UnrealClient.h"
+static struct FHeroTest
+{
+	float T = 0; TWeakObjectPtr<ACameraActor> Cam;
+	FHeroTest()
+	{
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float Dt)
+		{
+			static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("herotest"));
+			if (!bOn) return false;
+			UWorld* W = nullptr;
+			if (GEngine) for (const FWorldContext& C : GEngine->GetWorldContexts()) if (C.WorldType == EWorldType::Game) W = C.World();
+			APlayerController* PC = W ? W->GetFirstPlayerController() : nullptr;
+			ACharacter* Ch = PC ? Cast<ACharacter>(PC->GetPawn()) : nullptr;
+			if (!Ch) return true;
+			T += Dt;
+			static float R = 0; R += FApp::GetDeltaTime();
+			if (R < 12.f) return true;
+			const float P = R - 12.f; static TArray<TWeakObjectPtr<APawn>> Mob; static TArray<FVector> Spot; static int32 Phase = -1; UArenaWeaponComponent* WC = Ch->FindComponentByClass<UArenaWeaponComponent>();
+			auto SetF = [&](AActor* A, const TCHAR* Nm, double V) { if (FDoubleProperty* D = FindFProperty<FDoubleProperty>(A->GetClass(), Nm)) D->SetPropertyValue_InContainer(A, V); };
+			auto Make = [&](const TCHAR* N, float X, float Y, float Sc) { FActorSpawnParameters SP; SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn; const FVector L(X, Y, 100 * Sc + 10); APawn* E = W->SpawnActor<APawn>(LoadClass<APawn>(nullptr, *FString::Printf(TEXT("/Game/Arena/Blueprints/%s.%s_C"), N, N)), FTransform(FRotator(0, 180, 0), L, FVector(Sc, Sc, FString(N).Contains(TEXT("Boss")) ? 1.4f : Sc)), SP); if (E) { E->SpawnDefaultController(); Mob.Add(E); Spot.Add(E->GetActorLocation()); } };
+			auto Clear = [&]() { TArray<AActor*> Q; UGameplayStatics::GetAllActorsOfClass(W, APawn::StaticClass(), Q); for (AActor* A : Q) if (A != Ch && (A->GetName().Contains(TEXT("Enemy")) || A->GetName().Contains(TEXT("Boss")))) A->Destroy(); Mob.Reset(); Spot.Reset(); };
+			const int32 Ph = P < 4 ? 0 : P < 11 ? 1 : P < 15 ? 2 : P < 18 ? 3 : P < 26 ? 4 : 5;
+			if (P > 38) { FPlatformMisc::RequestExit(false); return false; }
+			const float HX = 1650, HY = SYY;
+			if (Ph != Phase)
+			{
+				Phase = Ph; PC->ConsoleCommand(TEXT("Dev.God 1"));
+				if (Ph == 0) { for (float y = -600; y < 601; y += 100) { FHitResult H; bool bBad = false; for (float dy = -380; dy <= 380; dy += 60) bBad |= W->SweepSingleByObjectType(H, FVector(1500, y + dy, 90), FVector(2250, y + dy, 90), FQuat::Identity, FCollisionObjectQueryParams(ECC_WorldStatic), FCollisionShape::MakeSphere(20)); if (!bBad) { SYY = y; break; } } const float Y = SYY;
+					Clear(); Make(TEXT("BP_Enemy"), 1900, Y - 330, 1); Make(TEXT("BP_Enemy_Swarm"), 1860, Y - 130, .6f); Make(TEXT("BP_Enemy_Swarm"), 1960, Y - 150, .6f); Make(TEXT("BP_Enemy_Shooter"), 1900, Y + 60, 1); Make(TEXT("BP_Enemy_Charger"), 1930, Y + 270, 1.1f); Make(TEXT("BP_Enemy_Hunter"), 1660, Y + 360, .85f); }
+				if (Ph == 2) { Clear(); for (int32 i = 0; i < 6; ++i) Make(i == 2 ? TEXT("BP_Enemy_Charger") : i == 4 ? TEXT("BP_Enemy_Hunter") : TEXT("BP_Enemy"), 1800, HY - 400 + i * 160, i == 4 ? .85f : 1); }
+				if (Ph == 3) for (auto& M : Mob) if (M.IsValid()) UGameplayStatics::ApplyDamage(M.Get(), 1e9f, PC, Ch, nullptr);
+				if (Ph == 5) { Clear(); const TCHAR* Ns[] = { TEXT("BP_Enemy"), TEXT("BP_Enemy_Swarm"), TEXT("BP_Enemy_Shooter"), TEXT("BP_Enemy_Charger"), TEXT("BP_Enemy_Hunter") }; for (int32 i = 0; i < 40; ++i) Make(Ns[i % 5], 1500 + (i % 8) * 110, HY - 350 + (i / 8) * 160, i % 5 == 1 ? .6f : 1.f); }
+				if (Ph == 4) { Clear(); Make(TEXT("BP_Boss"), 2050, HY, 2.2f); Make(TEXT("BP_Enemy"), 1700, HY - 350, 1.2f); if (Mob.Num() > 1) if (UFunction* F = Mob[1]->FindFunction(TEXT("MakeElite"))) { TArray<uint8> Bf; Bf.SetNumZeroed(FMath::Max<int32>(8, F->ParmsSize)); Mob[1]->ProcessEvent(F, Bf.GetData()); } }
+			}
+			{ static double Sum = 0; static int32 Nf = 0; static int32 Grp = -1; const int32 Gp = P < 4 ? 0 : P > 28 && P < 37 ? 1 : -1; if (Gp != Grp) { if (Nf > 10) UE_LOG(LogTemp, Display, TEXT("SK_Hero perf group %d: %.2f ms"), Grp, Sum / Nf * 1000); Sum = 0; Nf = 0; Grp = Gp; } Sum += FApp::GetDeltaTime(); ++Nf; }
+			Ch->SetActorLocation(FVector(HX, SYY, Ch->GetActorLocation().Z));
+			for (int32 i = 0; i < Mob.Num(); ++i) if (Mob[i].IsValid() && Ph != 3) { SetF(Mob[i].Get(), TEXT("Health"), 9e6); SetF(Mob[i].Get(), TEXT("MaxHP"), 9e6); if (Ph == 0 || Ph == 2) Mob[i]->SetActorLocation(FVector(Spot[i].X, Spot[i].Y, Mob[i]->GetActorLocation().Z)); }
+			if (Ph == 2 && WC && P > 12.f) for (int32 i = 0; i < Mob.Num(); ++i) if (Mob[i].IsValid()) { APawn* M = Mob[i].Get(); const float N2 = W->GetTimeSeconds() + .6f;
+				if (i == 0) { WC->Frozen.FindOrAdd(M) = N2 - .3f; WC->Frosts.FindOrAdd(M) = N2; M->CustomTimeDilation = .05f; } if (i == 1) WC->ApplyFrost(M, 1.f); if (i == 2) WC->ApplyBurn(M, .1f, 1.f, EArenaWeapon::Flamethrower); if (i == 3) { WC->Bleeds.FindOrAdd(M) = N2; WC->Marks.FindOrAdd(M) = N2; } if (i == 4) WC->Shocks.FindOrAdd(M) = N2; if (i == 5) { WC->ApplyFrost(M, 1.f); WC->Marks.FindOrAdd(M) = N2; } }
+			static const float Tm[] = { 2.f, 3.4f, 4.8f, 5.6f, 6.4f, 7.3f, 8.4f, 9.6f, 13.5f, 14.6f, 15.2f, 16.6f, 18.6f, 20.5f, 21.5f, 22.4f, 23.3f, 24.8f, 29.f, 31.f, 33.f }; static int32 Sn = 0;
+			if (Sn < UE_ARRAY_COUNT(Tm) && P > Tm[Sn]) { FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("%s/hero_%02d.png"), *FPaths::ProjectSavedDir(), Sn), true, false); ++Sn; }
+			PC->ConsoleCommand(TEXT("Arena.Aim 180"));
+			return true;
+		}));
+	}
+} GHeroTest;

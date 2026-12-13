@@ -21,6 +21,11 @@ class MCP_TEST_API UArenaArmoryWidget : public UUserWidget
 public:
 	void Setup(UArenaWeaponComponent* InWeapons);
 
+	// For the screen's face (DrogScreens.cpp): 0-4 card, 10/11 slot, 20 back, 30 reroll.
+	void PickFromScreen(int32 Action) { Pick(Action); }
+	int32 GetChosenOffer() const { return ChosenOffer; }
+	UArenaWeaponComponent* GetWeapons() const { return Weapons.Get(); }
+
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
 	virtual void NativeConstruct() override;

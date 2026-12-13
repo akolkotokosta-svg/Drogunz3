@@ -1,0 +1,74 @@
+// TEMPORARY test: -herotest (portfolio pictures)
+#include "CoreMinimal.h"
+#include "ArenaWeaponComponent.h"
+#include "Blueprint/UserWidget.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Containers/Ticker.h"
+#include "Engine/Engine.h"
+#include "Engine/PointLight.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Paths.h"
+#include "UObject/UObjectIterator.h"
+#include "UnrealClient.h"
+static struct FHeroTest
+{
+	float T = 0; TWeakObjectPtr<ACameraActor> Cam;
+	FHeroTest()
+	{
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float Dt)
+		{
+			static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("herotest"));
+			if (!bOn) return false;
+			UWorld* W = nullptr;
+			if (GEngine) for (const FWorldContext& C : GEngine->GetWorldContexts()) if (C.WorldType == EWorldType::Game) W = C.World();
+			APlayerController* PC = W ? W->GetFirstPlayerController() : nullptr;
+			if (!PC) return true;
+			UArenaWeaponComponent* A = UArenaWeaponComponent::OfPlayer(W);
+			T += FMath::Min(Dt, 0.1f);
+			static int32 Step = 0; static float Next = 4.f; static bool bShot = false, bFight = false, bCam = false;
+			auto Close = [&](const TCHAR* C) { for (TObjectIterator<UUserWidget> It; It; ++It) if (It->IsInViewport() && It->GetClass()->GetName().Contains(C)) { It->RemoveFromParent(); UGameplayStatics::SetGamePaused(W, false); } };
+			Close(TEXT("Comic"));
+			if (bFight && A) { if (APawn* E = A->FindNearestEnemy(A->GetOwner()->GetActorLocation(), 5000.f)) PC->ConsoleCommand(FString::Printf(TEXT("Arena.Aim %f"), (E->GetActorLocation() - A->GetOwner()->GetActorLocation()).Rotation().Yaw)); PC->ConsoleCommand(FMath::Fmod(T, 1.6f) < 1.4f ? TEXT("Arena.Fire 1") : TEXT("Arena.Fire 0")); }
+			if (bCam && A)
+			{
+				if (!Cam.IsValid()) { Cam = W->SpawnActor<ACameraActor>(); Cam->GetCameraComponent()->SetFieldOfView(42); Cam->GetCameraComponent()->bConstrainAspectRatio = false;
+					for (int32 k = 0; k < 2; ++k) { APointLight* L = W->SpawnActor<APointLight>(); L->SetMobility(EComponentMobility::Movable); L->PointLightComponent->SetIntensity(k ? 2200 : 1200); L->PointLightComponent->SetAttenuationRadius(900); L->AttachToActor(Cam.Get(), FAttachmentTransformRules::SnapToTargetNotIncludingScale); L->SetActorRelativeLocation(FVector(k ? 330 : -20, k ? 190 : -160, 110)); } }
+				PC->SetViewTarget(Cam.Get()); PC->ConsoleCommand(TEXT("Arena.Aim 0"));
+				const FVector At = A->GetOwner()->GetActorLocation() + FVector(20, 0, 30), From = At + FVector(170, 250, 55);
+				Cam->SetActorLocationAndRotation(From, (At - From).Rotation());
+				for (const TWeakObjectPtr<APawn>& E : A->GetEnemies()) if (E.IsValid()) E->SetActorHiddenInGame(true);
+			}
+			if (T < Next) return true;
+			auto Fn = [&](const TCHAR* Cls, const TCHAR* F) { for (TObjectIterator<UUserWidget> It; It; ++It) if (It->IsInViewport() && It->GetClass()->GetName().Contains(Cls)) if (UFunction* Func = It->FindFunction(F)) { It->ProcessEvent(Func, nullptr); return; } };
+			auto Cmd = [&](const TCHAR* S) { PC->ConsoleCommand(S); };
+			struct FS { const TCHAR* Name; TFunction<void()> Do; float Wait; };
+			const FS S[] = {
+				{ TEXT("menu"), [] {}, 3.f },
+				{ TEXT("hub"), [&] { Fn(TEXT("MainMenu"), TEXT("DoEndless")); }, 2.f },
+				{ TEXT("shop"), [&] { Cmd(TEXT("Drogunz.HubTab 2")); Close(TEXT("EndlessHub")); Fn(TEXT("MainMenu"), TEXT("DoEndless")); }, 1.5f },
+				{ TEXT(""), [&] { UGameplayStatics::OpenLevel(W, TEXT("Endless_Main")); }, 9.f },
+				{ TEXT(""), [&] { Cmd(TEXT("Dev.God")); for (const TCHAR* C : { TEXT("Incendiary 2"), TEXT("TwinShot 2"), TEXT("Deadeye 2"), TEXT("Meteor"), TEXT("Ricochet"), TEXT("OrbitalBlades"), TEXT("Thunderstrike"), TEXT("Bloodlust"), TEXT("Serrated") }) PC->ConsoleCommand(FString(TEXT("Dev.Card ")) + C); Cmd(TEXT("Arena.GiveWeapon AssaultRifle")); Cmd(TEXT("Arena.WeaponLevel 11")); Cmd(TEXT("Arena.Giga")); Cmd(TEXT("Arena.GiveWeapon Sniper")); }, 3.f },
+				{ TEXT("cards"), [&] { if (FIntProperty* D = CastField<FIntProperty>(A->GetOwner()->GetClass()->FindPropertyByName(TEXT("Depth")))) D->SetPropertyValue_InContainer(A->GetOwner(), 14); Cmd(TEXT("Dev.Cards")); }, 1.5f },
+				{ TEXT("cards2"), [&] { A->RerollCardOffer(); }, 1.2f },
+				{ TEXT("tab"), [&] { Close(TEXT("UpgradeCards")); Cmd(TEXT("Arena.WeaponLevel 6")); PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Tab, IE_Pressed, 1.f)); }, 1.2f },
+				{ TEXT("fightA"), [&] { PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Tab, IE_Released, 0.f)); PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Tab, IE_Pressed, 1.f)); bFight = true; Cmd(TEXT("Dev.NextWave")); Cmd(TEXT("Arena.GiveWeapon AssaultRifle")); }, 7.f },
+				{ TEXT("fightB"), [&] {}, 1.3f },
+				{ TEXT("fightC"), [&] {}, 1.7f },
+				{ TEXT("closeup"), [&] { Close(TEXT("UpgradeCards")); bFight = false; Cmd(TEXT("Arena.Fire 0")); bCam = true; }, 2.f },
+				{ TEXT("closeup2"), [&] { Close(TEXT("UpgradeCards")); Cmd(TEXT("Arena.GiveWeapon Sniper")); }, 2.f },
+			};
+			if (Step >= UE_ARRAY_COUNT(S)) { FPlatformMisc::RequestExit(false); return false; }
+			if (!bShot) { S[Step].Do(); bShot = true; Next = T + S[Step].Wait; return true; }
+			if (*S[Step].Name) FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("%s/hero_%02d_%s.png"), *FPaths::ProjectSavedDir(), Step, S[Step].Name), !FString(S[Step].Name).StartsWith(TEXT("closeup")), false);
+			bShot = false; ++Step; Next = T + 0.4f;
+			return true;
+		}));
+	}
+} GHeroTest;

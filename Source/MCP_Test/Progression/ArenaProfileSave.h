@@ -30,6 +30,14 @@ struct FArenaRunRecord
 	UPROPERTY(BlueprintReadOnly, SaveGame) FString EndWeapons;
 	UPROPERTY(BlueprintReadOnly, SaveGame) TArray<FString> NewRecords;
 	UPROPERTY(BlueprintReadOnly, SaveGame) TArray<FString> Milestones;
+	// For the results screen (2026-12-07)
+	UPROPERTY(BlueprintReadOnly, SaveGame) TArray<FString> Unlocks;
+	UPROPERTY(BlueprintReadOnly, SaveGame) int32 MilestoneShards = 0;
+	UPROPERTY(BlueprintReadOnly, SaveGame) int32 RankBefore = 0;
+	UPROPERTY(BlueprintReadOnly, SaveGame) int32 RankAfter = 0;
+	UPROPERTY(BlueprintReadOnly, SaveGame) int32 Cards = 0;
+	UPROPERTY(BlueprintReadOnly, SaveGame) int32 BigHit = 0;
+	UPROPERTY(BlueprintReadOnly, SaveGame) double Damage = 0.0;
 };
 
 /** Personal records and lifetime totals. */
@@ -92,4 +100,20 @@ public:
 
 	/** Permanent Shard Shop perks owned (EArenaPerk indices, 2026-12-06). */
 	UPROPERTY(BlueprintReadOnly, SaveGame) TArray<int32> PerksOwned;
+
+	/** Milestone counters by name (2026-12-07): lifetime totals and best single run. */
+	UPROPERTY(SaveGame) TMap<FName, double> StatTotal;
+	UPROPERTY(SaveGame) TMap<FName, double> StatBest;
+	UPROPERTY(SaveGame) bool bStatsSeeded = false;
+	/** Reached since the milestones page was last looked at. */
+	UPROPERTY(SaveGame) TArray<FName> MilestonesNew;
+	UPROPERTY(SaveGame) int32 RankSeen = 0;
+
+	/** Weapons brought to mastery 20 at least once (each one unlocked the next starting weapon). */
+	UPROPERTY(SaveGame) TArray<FName> MasteredWeapons;
+	/** Cosmetics worn (slot -> id) and the chosen effect step per weapon (2026-12-08). */
+	UPROPERTY(SaveGame) TMap<FName, FName> Worn;
+	UPROPERTY(SaveGame) TMap<FName, int32> GunStyles;
+	/** Legacy: shop levels without a limit (EArenaLegacy order). */
+	UPROPERTY(SaveGame) TArray<int32> LegacyLevels;
 };

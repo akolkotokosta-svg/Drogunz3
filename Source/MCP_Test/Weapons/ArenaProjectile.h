@@ -50,6 +50,8 @@ public:
 	float PassDamageFraction = 0.f; // plasma: damage dealt to enemies it passes through
 	bool bHoming = false;
 	bool bSingularity = false;
+	bool bSticky = false;       // grenades: stick to the first enemy, blow there
+	float PullRadius = 480.f, PullStrength = 330.f;
 	int32 ClusterCount = 0;     // bomblets / mini-rockets on explode
 	float BurnDps = 0.f;
 	float BurnTime = 0.f;
@@ -73,6 +75,10 @@ private:
 
 	FVector LastLocation = FVector::ZeroVector;
 	TSet<TWeakObjectPtr<AActor>> AlreadyHit;
+	void Stick(APawn* Enemy);
+	TWeakObjectPtr<APawn> StuckTo;
+	FVector StuckOffset = FVector::ZeroVector;
+	bool bStuck = false;
 	float Age = 0.f;
 	float Lifetime = 1.f;
 	float PullTimer = 0.f;

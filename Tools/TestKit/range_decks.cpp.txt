@@ -1,0 +1,118 @@
+// TEMPORARY test: -herotest (damage range)
+#include "CoreMinimal.h"
+#include "ArenaWeaponComponent.h"
+#include "ArenaWeaponData.h"
+#include "ArenaCards.h"
+#include "Blueprint/UserWidget.h"
+#include "Containers/Ticker.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/CommandLine.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "TimerManager.h"
+#include "UObject/UObjectIterator.h"
+static void SetN(UObject* O, FName N, double V) { FProperty* P = O->GetClass()->FindPropertyByName(N); if (FDoubleProperty* D = CastField<FDoubleProperty>(P)) D->SetPropertyValue_InContainer(O, V); else if (FFloatProperty* F = CastField<FFloatProperty>(P)) F->SetPropertyValue_InContainer(O, V); }
+static double GetN(UObject* O, FName N) { FProperty* P = O->GetClass()->FindPropertyByName(N); if (FDoubleProperty* D = CastField<FDoubleProperty>(P)) return D->GetPropertyValue_InContainer(O); if (FFloatProperty* F = CastField<FFloatProperty>(P)) return F->GetPropertyValue_InContainer(O); return 0; }
+static struct FHeroTest
+{
+	float T = 0;
+	FHeroTest()
+	{
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float Dt)
+		{
+			static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("herotest"));
+			if (!bOn) return false;
+			UWorld* W = nullptr;
+			if (GEngine) for (const FWorldContext& C : GEngine->GetWorldContexts()) if (C.WorldType == EWorldType::Game) W = C.World();
+			APlayerController* PC = W ? W->GetFirstPlayerController() : nullptr;
+			UArenaWeaponComponent* A = UArenaWeaponComponent::OfPlayer(W);
+			if (!PC || !A) return true;
+			T += FMath::Min(Dt, 0.1f);
+			static bool bReady = false; static TArray<TWeakObjectPtr<APawn>> Dummies; static FVector Home; static FString Csv = TEXT("weapon,stage,seed,single,total\n");
+			static int32 Trial = -1; static float Start = 0; static float BaseZ = 0; static bool bStarted = false;
+			const float GT = W->GetTimeSeconds();
+			ACharacter* Ch = Cast<ACharacter>(A->GetOwner());
+			for (TObjectIterator<UUserWidget> It; It; ++It) if (It->IsInViewport() && (It->GetClass()->GetName().Contains(TEXT("Comic")) || It->GetClass()->GetName().Contains(TEXT("UpgradeCards")))) { It->RemoveFromParent(); UGameplayStatics::SetGamePaused(W, false); }
+			if (!bReady)
+			{
+				if (T < 12.f) return true; // the first wave is out
+				PC->ConsoleCommand(TEXT("Dev.God"));
+				for (const TWeakObjectPtr<APawn>& E : A->GetEnemies()) if (E.IsValid() && Dummies.Num() < 7) Dummies.Add(E);
+				Home = FVector(2000, 0, Ch->GetActorLocation().Z);
+				for (TActorIterator<AActor> It(W); It; ++It) // clear the range
+				{
+					FVector O, X; It->GetActorBounds(true, O, X);
+					if (*It != Ch && !It->IsA<APawn>() && X.Size2D() < 700 && X.Size2D() > 1 && FVector::Dist2D(O, Home + FVector(400,0,0)) < 1500) It->SetActorEnableCollision(false);
+					if (It->GetClass()->GetName().Contains(TEXT("EndlessDirector"))) { W->GetTimerManager().ClearAllTimersForObject(*It); It->SetActorTickEnabled(false); }
+				}
+				for (const TWeakObjectPtr<APawn>& E : A->GetEnemies()) if (E.IsValid() && !Dummies.Contains(E)) E->Destroy();
+				UE_LOG(LogTemp, Warning, TEXT("HT dummies %d"), Dummies.Num());
+				for (TObjectIterator<UClass> It; It; ++It) if (It->FindPropertyByName(TEXT("ShardValue")) && !It->GetName().Contains(TEXT("SKEL")) && !It->GetName().Contains(TEXT("REINST"))) { UObject* O = It->GetDefaultObject(); FIntProperty* SV = CastField<FIntProperty>(It->FindPropertyByName(TEXT("ShardValue"))); UE_LOG(LogTemp, Warning, TEXT("HT class %s HP %.0f dmg %.0f shards %d"), *It->GetName(), GetN(O, TEXT("Health")), GetN(O, TEXT("ContactDamage")), SV ? SV->GetPropertyValue_InContainer(O) : -1); }
+				for (const TWeakObjectPtr<APawn>& E : Dummies) UE_LOG(LogTemp, Warning, TEXT("HT enemy %s HP %.1f dmg %.1f cd %.2f"), *E->GetClass()->GetName(), GetN(E.Get(), TEXT("MaxHP")), GetN(E.Get(), TEXT("ContactDamage")), GetN(E.Get(), TEXT("AttackCooldown")));
+				FString Pr; for (TFieldIterator<FProperty> It(Ch->GetClass(), EFieldIteratorFlags::ExcludeSuper); It; ++It) if (It->IsA<FDoubleProperty>() || It->IsA<FFloatProperty>()) Pr += FString::Printf(TEXT("%s=%.2f "), *It->GetName(), GetN(Ch, It->GetFName())); UE_LOG(LogTemp, Warning, TEXT("HT player %s"), *Pr);
+				for (TActorIterator<AActor> It(W); It; ++It) if (It->GetClass()->GetName().Contains(TEXT("EndlessDirector"))) { Pr = TEXT(""); for (TFieldIterator<FProperty> X(It->GetClass(), EFieldIteratorFlags::ExcludeSuper); X; ++X) if (X->IsA<FDoubleProperty>() || X->IsA<FFloatProperty>()) Pr += FString::Printf(TEXT("%s=%.2f "), *X->GetName(), GetN(*It, X->GetFName())); UE_LOG(LogTemp, Warning, TEXT("HT director %s"), *Pr); }
+				UClass* Boss = LoadClass<AActor>(nullptr, TEXT("/Game/Arena/Blueprints/BP_Boss.BP_Boss_C")); UE_LOG(LogTemp, Warning, TEXT("HT boss class %d"), Boss != nullptr);
+				PC->ConsoleCommand(TEXT("slomo 1.6"));
+				bReady = true;
+			}
+			static const FVector2D Spots[7] = { {230,0},{430,60},{430,-110},{600,10},{620,190},{640,-200},{850,0} };
+			Ch->SetActorLocation(Home); Ch->GetCharacterMovement()->Velocity = FVector::ZeroVector;
+			for (int32 i = 0; i < Dummies.Num(); ++i) if (APawn* E = Dummies[i].Get()) { E->CustomTimeDilation = 0.0001f; E->SetActorLocation(Home + FVector(Spots[i].X, Spots[i].Y, E->GetActorLocation().Z - Home.Z)); SetN(E, TEXT("MaxHP"), 2e9); }
+			static const int32 Levels[6] = { 1, 4, 13, 20, 20, 20 }, Gigas[6] = { 0, 1, 2, 5, 5, 5 };
+			
+			// trials: stage 0 once per weapon, other stages Seeds times
+			static TArray<FIntVector> Plan; static double MaxHit = 0; static TArray<double> Last; Last.SetNum(7);
+			for (int32 i = 0; i < Dummies.Num(); ++i) if (Dummies[i].IsValid()) { const double H = GetN(Dummies[i].Get(), TEXT("Health")); if (bStarted) MaxHit = FMath::Max(MaxHit, Last[i] - H); Last[i] = H; }
+			if (Plan.Num() == 0) for (int32 St = 1; St < 5; ++St) for (int32 w : { 10, 13 }) Plan.Add(FIntVector(w, St, 0));
+			static const TCHAR* Decks[6] = { TEXT(""), TEXT("Deep Mags|Heavy Rounds|Twin Shot"),
+				TEXT("Deep Mags|Heavy Rounds|Twin Shot|Drone|Momentum|Giant Slayer|Deep Freeze|Hydra|Fourth Choice|Lucky Star|Death's Hand"),
+				TEXT("Deep Mags|Heavy Rounds|Twin Shot|Drone|Momentum|Giant Slayer|Deep Freeze|Hydra|Fourth Choice|Lucky Star|Death's Hand|Hydra|Undying|Flame Shield|Flame Shield|Regeneration|Deep Freeze|Assassin|Grandmaster|Barrier|Vitality|Heavy Rounds|Bullet Storm|Wildfire|Bullet Hell"),
+				TEXT("Deep Mags|Heavy Rounds|Twin Shot|Drone|Momentum|Giant Slayer|Deep Freeze|Hydra|Fourth Choice|Lucky Star|Death's Hand|Hydra|Undying|Flame Shield|Flame Shield|Regeneration|Deep Freeze|Assassin|Grandmaster|Barrier|Vitality|Heavy Rounds|Bullet Storm|Wildfire|Bullet Hell|Bullet Storm|Bullet Storm|Meteor|Gun Kata|Chilling Rounds|Drone|Drone|Twin Shot|Kindling|Giga Core|Death's Hand|Missile Swarm|Missile Swarm|Adrenaline|Volatile|Volatile|Bullet Hell|Bullet Hell|Undying|Meteor|Meteor|Grandmaster|Grandmaster|Deadeye|Overclock|Juggernaut|Juggernaut"),
+				TEXT("*") };
+			const float Len = 6.f;
+			if (Trial >= 0 && GT - Start < Len + 0.6f)
+			{
+				// fight
+				PC->ConsoleCommand(TEXT("Arena.Aim 0"));
+				const EArenaWeapon Wp = (EArenaWeapon)Plan[Trial].X;
+				const FArenaWeaponDef& D = ArenaWeaponData::Get(Wp);
+				bool bHold = true;
+				if (D.Base.Mode == EArenaFireMode::Rail) bHold = FMath::Fmod(GT - Start, FMath::Max(0.5f, D.Base.ChargeTime * 0.75f) + 0.15f) < FMath::Max(0.5f, D.Base.ChargeTime * 0.75f);
+				else if (D.Base.Mode == EArenaFireMode::Melee) bHold = FMath::Fmod(GT - Start, 0.28f) < 0.14f;
+				A->SetTriggerHeld(bHold);
+				if (D.Base.Reload == EArenaReloadStyle::Manual && FMath::Fmod(GT - Start, 1.f) < 0.05f) { if (A->DebugDescribe().Contains(TEXT("ammo=0"))) A->Reload(); }
+				if (!bStarted && GT - Start > 0.6f) { bStarted = true; for (const TWeakObjectPtr<APawn>& E : Dummies) if (E.IsValid()) SetN(E.Get(), TEXT("Health"), 1e9); }
+				return true;
+			}
+			if (Trial >= 0)
+			{
+				double Total = 0, Single = 0;
+				for (const TWeakObjectPtr<APawn>& E : Dummies) if (E.IsValid()) { const double L = FMath::Max(0.0, 1e9 - GetN(E.Get(), TEXT("Health"))); Total += L; Single = FMath::Max(Single, L); }
+				Csv += FString::Printf(TEXT("%s,%d,%d,%.1f,%.1f,%.1f\n"), *ArenaWeaponData::Get((EArenaWeapon)Plan[Trial].X).Name, Plan[Trial].Y, Plan[Trial].Z, Single / Len, Total / Len, MaxHit);
+				FFileHelper::SaveStringToFile(Csv, *(FPaths::ProjectSavedDir() / TEXT("range.csv")));
+				int32 Alive = 0; for (const TWeakObjectPtr<APawn>& E : Dummies) Alive += E.IsValid();
+				if (Alive < 5) { UE_LOG(LogTemp, Warning, TEXT("HT dummies lost: %d"), Alive); }
+			}
+			++Trial;
+			if (Trial >= Plan.Num()) { UE_LOG(LogTemp, Warning, TEXT("HT done")); FPlatformMisc::RequestExit(false); return false; }
+			for (const TWeakObjectPtr<APawn>& E : Dummies) if (E.IsValid()) { SetN(E.Get(), TEXT("MaxHP"), 2e9); SetN(E.Get(), TEXT("Health"), 1e9); }
+			A->SetTriggerHeld(false);
+			const FIntVector P = Plan[Trial];
+			FMath::RandInit(1000 + P.Z * 17 + P.X * 3); FMath::SRandInit(77 + P.Z * 13 + P.X);
+			A->DevResetBuild((EArenaWeapon)P.X, Levels[P.Y], Gigas[P.Y]);
+			SetN(Ch, TEXT("MaxHealth"), 100); SetN(Ch, TEXT("Health"), 100);
+			TArray<FString> L; FString(P.Y == 5 ? Decks[4] : Decks[P.Y]).ParseIntoArray(L, TEXT("|")); for (const FString& C : L) A->TakeCard(ArenaCards::FromName(C));
+			if (P.Y == 5) { A->FillGiga(); PC->ConsoleCommand(TEXT("Dev.Giga")); PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::G, IE_Pressed, 1.f)); }
+			MaxHit = 0;
+			UE_LOG(LogTemp, Warning, TEXT("HT stage %d %s"), P.Y, *A->DebugDescribe());
+			Start = GT; bStarted = false;
+			return true;
+		}));
+	}
+} GHeroTest;

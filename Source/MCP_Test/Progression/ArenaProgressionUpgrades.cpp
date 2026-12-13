@@ -59,6 +59,9 @@ namespace
 		Obj->ProcessEvent(Fn, Buffer);
 	}
 
+	/** Upgrades that make a number smaller. */
+	bool IsMinus(EArenaStartUpgrade U) { return U == EArenaStartUpgrade::Reflexes || U == EArenaStartUpgrade::QuickLoader || U == EArenaStartUpgrade::Resolve; }
+
 	FString Num(float V)
 	{
 		return FMath::IsNearlyEqual(V, FMath::RoundToFloat(V)) ? FString::FromInt(FMath::RoundToInt(V)) : FString::SanitizeFloat(FMath::RoundToFloat(V * 10.f) / 10.f);
@@ -75,14 +78,27 @@ const TArray<UArenaProgressionSubsystem::FUpgradeDef>& UArenaProgressionSubsyste
 		{ TEXT("REFLEXES"),    TEXT("Shorter dash cooldown."),               4.f, 2.f,  TEXT("% dash cooldown"),   TEXT("UpgDash") },
 		{ TEXT("RAPID HANDS"), TEXT("Fire faster with every weapon."),       3.f, 1.5f, TEXT("% fire rate"),       NAME_None },
 		{ TEXT("SHARD SENSE"), TEXT("Earn more shards from every run."),     3.f, 1.f,  TEXT("% shards"),          NAME_None },
+		// Unlocked by milestones (2026-12-07)
+		{ TEXT("DEADLY AIM"),    TEXT("Crit more often with every weapon."),      1.f,  0.5f, TEXT("% crit chance"),    NAME_None },
+		{ TEXT("BRUTALITY"),     TEXT("Your crits hit harder."),                  6.f,  3.f,  TEXT("% crit damage"),    NAME_None },
+		{ TEXT("QUICK LOADER"),  TEXT("Reload faster."),                          4.f,  2.f,  TEXT("% reload time"),    NAME_None },
+		{ TEXT("BIG MAGS"),      TEXT("Bigger magazines for every weapon."),      5.f,  2.5f, TEXT("% magazine size"),  NAME_None },
+		{ TEXT("BLOOD DRINKER"), TEXT("Every kill heals you."),                   0.2f, 0.1f, TEXT(" HP per kill"),     NAME_None },
+		{ TEXT("RESOLVE"),       TEXT("Armor: lose less HP when you get hit."),   2.f,  1.f,  TEXT("% HP lost"),        NAME_None },
+		{ TEXT("SCHOLAR"),       TEXT("Weapons gain mastery faster."),            6.f,  3.f,  TEXT("% mastery XP"),     NAME_None },
+		{ TEXT("GIGA BATTERY"),  TEXT("Giga Mode charges faster."),               8.f,  4.f,  TEXT("% giga charge"),    NAME_None },
+		{ TEXT("DEMOLITION"),    TEXT("Wider explosions."),                       4.f,  2.f,  TEXT("% blast radius"),   NAME_None },
+		{ TEXT("HUNTER"),        TEXT("More damage to elites and bosses."),       4.f,  2.f,  TEXT("% damage to elites and bosses"), NAME_None },
+		{ TEXT("FORTUNE"),       TEXT("Epic and Legendary cards show up more often."), 1.f, 0.5f, TEXT("% Epic and Legendary cards"), NAME_None },
+		{ TEXT("REGROWTH"),      TEXT("Heal all the time."),                      0.1f, 0.1f, TEXT(" HP per second"),   NAME_None },
 	};
 	return Defs;
 }
 
-int32 UArenaProgressionSubsystem::UpgradeCost(int32 CurrentLevel)
+int32 UArenaProgressionSubsystem::UpgradeCost(int32 CurrentLevel) const
 {
-	static const int32 Costs[] = { 15, 30, 50, 75, 100 };
-	return CurrentLevel >= 0 && CurrentLevel < MaxUpgradeLevel ? Costs[CurrentLevel] : 0;
+	static const int32 Costs[] = { 15, 30, 50, 75, 100, 140, 190 };
+	return CurrentLevel >= 0 && CurrentLevel < FMath::Min<int32>(UpgradeCap(), UE_ARRAY_COUNT(Costs)) ? Costs[CurrentLevel] : 0;
 }
 
 const TArray<UArenaProgressionSubsystem::FBoostDef>& UArenaProgressionSubsystem::BoostDefs()
@@ -99,9 +115,15 @@ const TArray<UArenaProgressionSubsystem::FBoostDef>& UArenaProgressionSubsystem:
 		{ TEXT("IRON SKIN"),      TEXT("+25 max HP this run."),                                              40 },
 		{ TEXT("OVERCLOCK"),      TEXT("+15% fire rate with every weapon this run."),                        45 },
 		{ TEXT("EXECUTIONER"),    TEXT("Every hit finishes enemies left under 10% HP."),                     55 },
-		{ TEXT("BOSS BOUNTY"),    TEXT("+50 shards for every boss you kill."),                               40 },
+		{ TEXT("BOSS BOUNTY"),    TEXT("+20 shards for every boss you kill."),                               40 },
 		{ TEXT("STARTER PACK"),   TEXT("Start with a second random weapon you own."),                        80 },
 		{ TEXT("LUCKY VARIANT"),  TEXT("Your starting weapon gets a random special variant."),               35 },
+		{ TEXT("FULL DECK"),      TEXT("Start with 2 random Rare cards."),                                   50 },
+		{ TEXT("LEGENDARY START"), TEXT("Start with a random Legendary card."),                              110 },
+		{ TEXT("CARD SHARK"),     TEXT("3 more card rerolls this run."),                                     30 },
+		{ TEXT("GIGA READY"),     TEXT("Giga Mode starts charged, and charges 50% faster this run."),        60 },
+		{ TEXT("GLASS CANNON"),   TEXT("+35% damage, but 40 less max HP this run."),                         45 },
+		{ TEXT("PHOENIX"),        TEXT("One more revive this run. Works together with the Revive boost."),   110 },
 	};
 	return Defs;
 }
@@ -116,6 +138,15 @@ const TArray<UArenaProgressionSubsystem::FBoostDef>& UArenaProgressionSubsystem:
 		{ TEXT("BLOOD PACT"),       TEXT("+1 HP for every kill."),                                              250 },
 		{ TEXT("SCAVENGER"),        TEXT("+10% shards from every run."),                                        150 },
 		{ TEXT("KEEN EYE"),         TEXT("+5% crit chance with every weapon."),                                 200 },
+		{ TEXT("FOURTH CARD"),      TEXT("Every card screen shows 4 cards instead of 3."),                     500 },
+		{ TEXT("SECOND CHANCE"),    TEXT("Once per run, revive with half your HP."),                           600 },
+		{ TEXT("BOSS HUNTER"),      TEXT("+12% damage to elites and bosses."),                                 250 },
+		{ TEXT("CARD SHARP"),       TEXT("2 more card rerolls in every run."),                                 200 },
+		{ TEXT("FAST HANDS"),       TEXT("Reload 15% faster with every weapon."),                              200 },
+		{ TEXT("THICK HIDE"),       TEXT("Lose 8% less HP when you get hit."),                                 350 },
+		{ TEXT("GIGA BLOOD"),       TEXT("Giga Mode charges 30% faster."),                                     300 },
+		{ TEXT("OPENING HAND"),     TEXT("Start every run with a random Rare card."),                          350 },
+		{ TEXT("ELITE BOUNTY"),     TEXT("+1 shard for every second elite you kill."),                               250 },
 	};
 	return Defs;
 }
@@ -136,6 +167,7 @@ TArray<FArenaPerkInfo> UArenaProgressionSubsystem::GetPerks() const
 		I.Description = PerkDefs()[i].Desc;
 		I.Cost = PerkDefs()[i].Cost;
 		I.bOwned = HasPerk(I.Perk);
+		if (!I.bOwned) I.Locked = LockText(EArenaUnlock::Perk, i);
 		Out.Add(I);
 	}
 	return Out;
@@ -145,17 +177,16 @@ bool UArenaProgressionSubsystem::TryBuyPerk(EArenaPerk Perk)
 {
 	const int32 i = (int32)Perk;
 	if (!Profile || i < 0 || i >= (int32)EArenaPerk::Count || HasPerk(Perk)) return false;
-	if (!SpendShards(PerkDefs()[i].Cost)) return false;
+	if (!LockText(EArenaUnlock::Perk, i).IsEmpty() || !SpendShards(PerkDefs()[i].Cost)) return false;
 	Profile->PerksOwned.AddUnique(i);
 	SaveProfile();
 	return true;
 }
 
-void UArenaProgressionSubsystem::ApplyRunMods(APawn* Pawn)
+FArenaRunMods UArenaProgressionSubsystem::BuildRunMods() const
 {
-	UArenaWeaponComponent* W = Pawn ? Pawn->FindComponentByClass<UArenaWeaponComponent>() : nullptr;
-	if (!W) return;
 	auto Boost = [this](EArenaBoost B) { return RunBoosts[(int32)B]; };
+	auto Up = [this](EArenaStartUpgrade U) { return IsEquipped(U) ? UpgradeValue(U, RunGrowthSteps) : 0.f; };
 	FArenaRunMods M;
 	if (Boost(EArenaBoost::MasteryTome)) M.XPMult = 1.5f;
 	if (Boost(EArenaBoost::Executioner)) M.ExecuteFraction = 0.1f;
@@ -166,7 +197,91 @@ void UArenaProgressionSubsystem::ApplyRunMods(APawn* Pawn)
 	if (HasPerk(EArenaPerk::DeepPockets)) M.MagMult = 1.2f;
 	if (HasPerk(EArenaPerk::BloodPact)) M.KillHeal = 1.f;
 	if (HasPerk(EArenaPerk::KeenEye)) M.CritAdd = 0.05f;
-	W->SetRunMods(M);
+
+	// Milestone upgrades (they grow per floor, so this is built again after every floor).
+	M.CritAdd += Up(EArenaStartUpgrade::DeadlyAim) / 100.f;
+	M.CritMultAdd = Up(EArenaStartUpgrade::Brutality) / 100.f;
+	M.ReloadMult = (1.f - Up(EArenaStartUpgrade::QuickLoader) / 100.f) * (HasPerk(EArenaPerk::FastHands) ? 0.85f : 1.f);
+	M.MagMult *= 1.f + Up(EArenaStartUpgrade::BigMags) / 100.f;
+	M.KillHeal += Up(EArenaStartUpgrade::BloodDrinker);
+	M.LessHarm = Up(EArenaStartUpgrade::Resolve) / 100.f + (HasPerk(EArenaPerk::ThickHide) ? 0.08f : 0.f);
+	M.XPMult *= 1.f + Up(EArenaStartUpgrade::Scholar) / 100.f;
+	M.GigaCharge = Up(EArenaStartUpgrade::GigaBattery) / 100.f + (HasPerk(EArenaPerk::GigaBlood) ? 0.3f : 0.f) + (Boost(EArenaBoost::GigaReady) ? 0.5f : 0.f);
+	M.RadiusMult = 1.f + Up(EArenaStartUpgrade::Demolition) / 100.f;
+	M.BossDamage = Up(EArenaStartUpgrade::Hunter) / 100.f + (HasPerk(EArenaPerk::BossHunter) ? 0.12f : 0.f);
+	M.Luck = Up(EArenaStartUpgrade::Fortune);
+	M.Regen = Up(EArenaStartUpgrade::Regrowth);
+	M.bFourthCard = HasPerk(EArenaPerk::FourthCard);
+	M.DamageMult = (Boost(EArenaBoost::GlassCannon) ? 1.35f : 1.f) * (GetRank() >= 5 ? 1.05f : 1.f) * (1.f + 0.01f * LegacyLevel(EArenaLegacy::Might));
+	M.XPMult *= 1.f + 0.02f * LegacyLevel(EArenaLegacy::Wisdom);
+	for (const FArenaTrack& T : ArenaMilestones::Tracks())
+	{
+		for (const FArenaTrackTier& G : T.Tiers)
+		{
+			if (!IsClaimed(G.Id)) continue;
+			if (G.Unlock == EArenaUnlock::Card) M.UnlockedCards.Add(G.Index);
+			else if (G.Unlock == EArenaUnlock::WeaponPower) M.WeaponPower[G.Index / 3] += ArenaMilestones::WeaponPower[G.Index % 3] / 100.f;
+		}
+	}
+	return M;
+}
+
+void UArenaProgressionSubsystem::RefreshRunMods()
+{
+	if (!bRunActive) return;
+	if (UArenaWeaponComponent* W = UArenaWeaponComponent::OfPlayer(RunWorld.Get())) W->SetRunMods(BuildRunMods());
+}
+
+int32 UArenaProgressionSubsystem::RevivesAllowed() const
+{
+	const UArenaWeaponComponent* W = UArenaWeaponComponent::OfPlayer(RunWorld.Get());
+	return (W && W->HasSchoolBonus(EArenaSchool::Blood, 3) ? 1 : 0) + (RunBoosts[(int32)EArenaBoost::Revive] ? 1 : 0) + (RunBoosts[(int32)EArenaBoost::Phoenix] ? 1 : 0) + (HasPerk(EArenaPerk::SecondChance) ? 1 : 0);
+}
+
+void UArenaProgressionSubsystem::GiveStartCards(APawn* Pawn)
+{
+	UArenaWeaponComponent* W = Pawn ? Pawn->FindComponentByClass<UArenaWeaponComponent>() : nullptr;
+	if (!W) return;
+	if (HasPerk(EArenaPerk::OpeningHand)) W->TakeRandomCard(1);
+	if (RunBoosts[(int32)EArenaBoost::FullDeck]) { W->TakeRandomCard(1); W->TakeRandomCard(1); }
+	if (GetRank() >= 9) W->TakeRandomCard(2);
+	if (RunBoosts[(int32)EArenaBoost::LegendaryStart]) W->TakeRandomCard(3);
+	W->AddCardRerolls((RunBoosts[(int32)EArenaBoost::CardShark] ? 3 : 0) + (HasPerk(EArenaPerk::CardSharp) ? 2 : 0) + (GetRank() >= 1 ? 1 : 0));
+	if (RunBoosts[(int32)EArenaBoost::GigaReady]) W->FillGiga();
+}
+
+int32 UArenaProgressionSubsystem::LegacyLevel(EArenaLegacy L) const
+{
+	return Profile && Profile->LegacyLevels.IsValidIndex((int32)L) ? Profile->LegacyLevels[(int32)L] : 0;
+}
+
+FArenaLegacyInfo UArenaProgressionSubsystem::GetLegacy(EArenaLegacy L) const
+{
+	static const TCHAR* Names[] = { TEXT("MIGHT"), TEXT("VIGOR"), TEXT("WISDOM") };
+	static const TCHAR* Texts[] = { TEXT("+1% damage with every weapon per level."), TEXT("+2 max HP per level."), TEXT("+2% weapon mastery XP per level.") };
+	FArenaLegacyInfo I;
+	I.Name = Names[(int32)L];
+	I.Description = Texts[(int32)L];
+	I.Level = LegacyLevel(L);
+	I.Cost = 120 + 40 * I.Level;
+	return I;
+}
+
+bool UArenaProgressionSubsystem::TryBuyLegacy(EArenaLegacy L)
+{
+	if (!Profile || !SpendShards(GetLegacy(L).Cost)) return false;
+	if (Profile->LegacyLevels.Num() < (int32)EArenaLegacy::Count) Profile->LegacyLevels.SetNumZeroed((int32)EArenaLegacy::Count);
+	++Profile->LegacyLevels[(int32)L];
+	SaveProfile();
+	return true;
+}
+
+void UArenaProgressionSubsystem::ApplyRunMods(APawn* Pawn)
+{
+	UArenaWeaponComponent* W = Pawn ? Pawn->FindComponentByClass<UArenaWeaponComponent>() : nullptr;
+	if (!W) return;
+	auto Boost = [this](EArenaBoost B) { return RunBoosts[(int32)B]; };
+	W->SetRunMods(BuildRunMods());
 
 	if (Boost(EArenaBoost::GigaStart)) W->GrantGigaStart();
 	if (Boost(EArenaBoost::LuckyVariant))
@@ -242,12 +357,14 @@ float UArenaProgressionSubsystem::UpgradeValue(EArenaStartUpgrade U, int32 Steps
 	const int32 Level = Profile->UpgradeLevels[i];
 	if (Level <= 0) return 0.f;
 	const FUpgradeDef& D = UpgradeDefs()[i];
-	return D.PerLevel * Level + D.PerFloor * FMath::Clamp(Steps, 0, MaxGrowthSteps);
+	return D.PerLevel * Level + D.PerFloor * FMath::Max(0, Steps);
 }
 
 TArray<FArenaUpgradeInfo> UArenaProgressionSubsystem::GetUpgrades() const
 {
 	TArray<FArenaUpgradeInfo> Out;
+	const int32 Cap = UpgradeCap();
+	const int32 Growth = GrowthCap();
 	for (int32 i = 0; i < (int32)EArenaStartUpgrade::Count; ++i)
 	{
 		const FUpgradeDef& D = UpgradeDefs()[i];
@@ -256,13 +373,14 @@ TArray<FArenaUpgradeInfo> UArenaProgressionSubsystem::GetUpgrades() const
 		I.Name = D.Name;
 		I.Description = D.Desc;
 		I.Level = Profile && Profile->UpgradeLevels.IsValidIndex(i) ? Profile->UpgradeLevels[i] : 0;
-		I.MaxLevel = MaxUpgradeLevel;
+		I.MaxLevel = FMath::Max(Cap, I.Level);
+		if (I.Level == 0) I.Locked = LockText(EArenaUnlock::Upgrade, i);
 		I.bEquipped = IsEquipped(I.Upgrade);
 		I.NextCost = UpgradeCost(I.Level);
 		const int32 L = FMath::Max(1, I.Level);
 		const float Start = D.PerLevel * L;
-		const float Max = Start + D.PerFloor * MaxGrowthSteps;
-		const FString Sign = I.Upgrade == EArenaStartUpgrade::Reflexes ? TEXT("-") : TEXT("+");
+		const float Max = Start + D.PerFloor * Growth;
+		const FString Sign = IsMinus(I.Upgrade) ? TEXT("-") : TEXT("+");
 		I.ValueText = FString::Printf(TEXT("%s%s%s at the start, %s%s per floor (max %s%s)"),
 			*Sign, *Num(Start), *D.Unit, *Sign, *Num(D.PerFloor), *Sign, *Num(Max));
 		if (I.Level == 0) I.ValueText = TEXT("Lv 1: ") + I.ValueText;
@@ -278,9 +396,9 @@ bool UArenaProgressionSubsystem::TryBuyUpgradeLevel(EArenaStartUpgrade U)
 	if (!Profile || !Profile->UpgradeLevels.IsValidIndex(i)) return false;
 	const int32 Level = Profile->UpgradeLevels[i];
 	const int32 Cost = UpgradeCost(Level);
-	if (Level >= MaxUpgradeLevel || Cost <= 0 || !SpendShards(Cost)) return false;
+	if (Cost <= 0 || (Level == 0 && !LockText(EArenaUnlock::Upgrade, i).IsEmpty()) || !SpendShards(Cost)) return false;
 	Profile->UpgradeLevels[i] = Level + 1;
-	if (Level == 0 && Profile->EquippedUpgrades.Num() < MaxEquipped)
+	if (Level == 0 && Profile->EquippedUpgrades.Num() < SlotCount())
 	{
 		Profile->EquippedUpgrades.AddUnique(i); // first purchase auto-equips into a free slot
 	}
@@ -299,7 +417,7 @@ int32 UArenaProgressionSubsystem::ToggleEquipUpgrade(EArenaStartUpgrade U)
 		SaveProfile();
 		return 2;
 	}
-	if (Profile->EquippedUpgrades.Num() >= MaxEquipped) return 0;
+	if (Profile->EquippedUpgrades.Num() >= SlotCount()) return 0;
 	Profile->EquippedUpgrades.Add(i);
 	SaveProfile();
 	return 1;
@@ -316,6 +434,7 @@ TArray<FArenaBoostInfo> UArenaProgressionSubsystem::GetBoosts() const
 		I.Description = BoostDefs()[i].Desc;
 		I.Cost = BoostDefs()[i].Cost;
 		I.bReady = Profile && Profile->BoostsReady.IsValidIndex(i) && Profile->BoostsReady[i] > 0;
+		if (!I.bReady) I.Locked = LockText(EArenaUnlock::Boost, i);
 		Out.Add(I);
 	}
 	return Out;
@@ -326,7 +445,7 @@ bool UArenaProgressionSubsystem::TryBuyBoost(EArenaBoost B)
 	EnsureUpgradeData();
 	const int32 i = (int32)B;
 	if (!Profile || !Profile->BoostsReady.IsValidIndex(i) || Profile->BoostsReady[i] > 0) return false;
-	if (!SpendShards(BoostDefs()[i].Cost)) return false;
+	if (!LockText(EArenaUnlock::Boost, i).IsEmpty() || !SpendShards(BoostDefs()[i].Cost)) return false;
 	Profile->BoostsReady[i] = 1;
 	SaveProfile();
 	return true;
@@ -356,6 +475,9 @@ void UArenaProgressionSubsystem::ApplyUpgradeSteps(APawn* Pawn, int32 FromSteps,
 			SetF(Char, TEXT("MaxHealth"), 125.f);
 			SetF(Char, TEXT("Health"), 125.f);
 		}
+		const float ExtraHP = (GetRank() >= 4 ? 15.f : 0.f) + 2.f * LegacyLevel(EArenaLegacy::Vigor) - (RunBoosts[(int32)EArenaBoost::GlassCannon] ? 40.f : 0.f);
+		SetF(Char, TEXT("MaxHealth"), GetF(Char, TEXT("MaxHealth"), 100.f) + ExtraHP);
+		SetF(Char, TEXT("Health"), GetF(Char, TEXT("MaxHealth"), 100.f));
 		if (RunBoosts[(int32)EArenaBoost::Overclock])
 		{
 			SetF(Char, TEXT("FireRateBonus"), 0.15f);
@@ -391,8 +513,8 @@ void UArenaProgressionSubsystem::ApplyUpgradeSteps(APawn* Pawn, int32 FromSteps,
 
 bool UArenaProgressionSubsystem::TryRevive(APawn* Pawn)
 {
-	if (!RunBoosts[(int32)EArenaBoost::Revive] || bReviveUsed || !Pawn) return false;
-	bReviveUsed = true;
+	if (!Pawn || RevivesUsed >= RevivesAllowed()) return false;
+	++RevivesUsed;
 	UKismetSystemLibrary::K2_ClearTimer(Pawn, TEXT("ShowDeathScreen"));
 	if (FBoolProperty* Dead = CastField<FBoolProperty>(Prop(Pawn, TEXT("bDead"))))
 	{
@@ -414,13 +536,13 @@ bool UArenaProgressionSubsystem::TryRevive(APawn* Pawn)
 	{
 		W->Explode(Pawn->GetActorLocation(), 550.f, 40.f, W->GetActiveWeapon(), 4.f, FLinearColor(1.f, 0.8f, 0.2f));
 	}
-	Toast(TEXT("REVIVED!  The Shard Shop boost saved you"), FLinearColor(1.f, 0.8f, 0.2f));
+	Toast(TEXT("REVIVED!"), FLinearColor(1.f, 0.8f, 0.2f));
 	return true;
 }
 
 void UArenaProgressionSubsystem::PayEndOfRunBonus()
 {
-	const int32 Earned = FMath::Max(0, ReadRunShards() - RunStartShards);
+	const int32 Earned = FMath::Max(0, ReadRunShards() - RunStartShards - Run.MilestoneShards); // milestones are paid as they are
 	float Pct = IsEquipped(EArenaStartUpgrade::ShardSense) ? UpgradeValue(EArenaStartUpgrade::ShardSense, RunGrowthSteps) / 100.f : 0.f;
 	if (RunBoosts[(int32)EArenaBoost::ShardRush]) Pct += 0.25f;
 	if (HasPerk(EArenaPerk::Scavenger)) Pct += 0.1f;
@@ -475,11 +597,11 @@ FString UArenaProgressionSubsystem::GetRunUpgradesText() const
 		const FUpgradeDef& D = UpgradeDefs()[i];
 		const int32 Level = Profile && Profile->UpgradeLevels.IsValidIndex(i) ? Profile->UpgradeLevels[i] : 0;
 		const float Now = UpgradeValue(U, RunGrowthSteps);
-		const float Max = UpgradeValue(U, MaxGrowthSteps);
-		const TCHAR* Sign = U == EArenaStartUpgrade::Reflexes ? TEXT("-") : TEXT("+");
+		const float Max = UpgradeValue(U, GrowthCap());
+		const TCHAR* Sign = IsMinus(U) ? TEXT("-") : TEXT("+");
 		Out += FString::Printf(TEXT("%s  LV%d   %s%s%s   (growth %d/%d, max %s%s)\n"),
 			*D.Name.ToUpper(), Level, Sign, *FString::SanitizeFloat(FMath::RoundToFloat(Now * 10.f) / 10.f, 0), *D.Unit,
-			FMath::Min(RunGrowthSteps, MaxGrowthSteps), MaxGrowthSteps, Sign, *FString::SanitizeFloat(FMath::RoundToFloat(Max * 10.f) / 10.f, 0));
+			RunGrowthSteps, GrowthCap(), Sign, *FString::SanitizeFloat(FMath::RoundToFloat(Max * 10.f) / 10.f, 0));
 		++Shown;
 	}
 	if (Shown == 0) Out += TEXT("No starting upgrades equipped (Upgrades tab in the hub)\n");
@@ -488,7 +610,7 @@ FString UArenaProgressionSubsystem::GetRunUpgradesText() const
 	{
 		if (!RunBoosts[i]) continue;
 		FString Name = BoostDefs()[i].Name;
-		if ((EArenaBoost)i == EArenaBoost::Revive) Name += bReviveUsed ? TEXT(" (used)") : TEXT(" (ready)");
+		if ((EArenaBoost)i == EArenaBoost::Revive) Name += RevivesUsed >= RevivesAllowed() ? TEXT(" (used)") : TEXT(" (ready)");
 		Boosts.Add(Name);
 	}
 	Out += Boosts.Num() > 0 ? TEXT("Boosts: ") + FString::Join(Boosts, TEXT(", ")) : FString(TEXT("Boosts: none this run"));

@@ -1,4 +1,5 @@
 #include "UI/ArenaCombatText.h"
+#include "UI/DrogUI.h"
 #include "Weapons/ArenaWeaponComponent.h"
 
 #include "Blueprint/WidgetLayoutLibrary.h"
@@ -26,7 +27,7 @@ namespace
 
 	FSlateFontInfo Font(float Size)
 	{
-		FSlateFontInfo F = FCoreStyle::GetDefaultFontStyle("Bold", FMath::RoundToInt(Size));
+		FSlateFontInfo F = Drog::Font(FMath::RoundToInt(Size), Drog::EFace::Semi);
 		F.OutlineSettings.OutlineSize = Size >= 14.f ? 2 : 1;
 		F.OutlineSettings.OutlineColor = FLinearColor(0.f, 0.f, 0.f, 0.95f);
 		return F;
@@ -46,13 +47,13 @@ namespace
 	{
 		switch (K)
 		{
-		case EArenaDamageKind::Crit:      return FLinearColor(1.f, 0.82f, 0.18f);
-		case EArenaDamageKind::Fire:      return FLinearColor(1.f, 0.48f, 0.1f);
-		case EArenaDamageKind::Frost:     return FLinearColor(0.55f, 0.85f, 1.f);
-		case EArenaDamageKind::Energy:    return FLinearColor(0.35f, 1.f, 0.95f);
-		case EArenaDamageKind::Explosive: return FLinearColor(1.f, 0.7f, 0.35f);
-		case EArenaDamageKind::DoT:       return FLinearColor(0.95f, 0.35f, 0.1f);
-		case EArenaDamageKind::Execute:   return FLinearColor(0.95f, 0.08f, 0.08f);
+		case EArenaDamageKind::Crit:      return Drog::Color(Drog::ECat::Crit);
+		case EArenaDamageKind::Fire:      return Drog::Color(Drog::ECat::Fire);
+		case EArenaDamageKind::Frost:     return Drog::Color(Drog::ECat::Frost);
+		case EArenaDamageKind::Energy:    return Drog::Color(Drog::ECat::Shard);
+		case EArenaDamageKind::Explosive: return Drog::Color(Drog::ECat::Rate);
+		case EArenaDamageKind::DoT:       return Drog::Color(Drog::ECat::Fire);
+		case EArenaDamageKind::Execute:   return Drog::Color(Drog::ECat::Damage);
 		default:                          return FLinearColor(0.95f, 0.95f, 0.95f);
 		}
 	}
@@ -121,7 +122,7 @@ int32 UArenaCombatTextWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 		C.A = Alpha;
 		const FString Text = N.Kind == EArenaDamageKind::Execute ? FString(TEXT("EXECUTE"))
 			: FString::FromInt(FMath::RoundToInt(N.Amount)) + (bBig ? TEXT("!") : TEXT(""));
-		CenteredText(Out, Layer + 2, G, P + N.Jitter + FVector2D(0.f, -Rise), Text, Font(bBig ? 25.f : 18.f), C, Pop);
+		CenteredText(Out, Layer + 2, G, P + N.Jitter + FVector2D(0.f, -Rise), Text, Font(bBig ? 28.f : 20.f), C, Pop);
 	}
 
 	// ---------------------------------------------------------------- weapon meter under the player
@@ -133,14 +134,14 @@ int32 UArenaCombatTextWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 		FVector2D Feet;
 		if (UWidgetLayoutLibrary::ProjectWorldLocationToWidgetPosition(PC, Pawn->GetActorLocation() - FVector(0, 0, 80.f), Feet, false))
 		{
-			const FVector2D Size(170.f, 13.f);
+			const FVector2D Size(170.f, 6.f);
 			const FVector2D TopLeft = Feet + FVector2D(-Size.X * 0.5f, 30.f);
 			const float A = MeterAlpha;
 			if (A > 0.01f)
 			{
 				// Frame, background, optional perfect-reload zone, fill, then the head marker.
-				Box(Out, Layer, G, TopLeft - FVector2D(2, 2), Size + FVector2D(4, 4), FLinearColor(0, 0, 0, 0.75f * A));
-				Box(Out, Layer + 1, G, TopLeft, Size, FLinearColor(0.16f, 0.16f, 0.16f, 0.85f * A));
+				Box(Out, Layer, G, TopLeft - FVector2D(1, 1), Size + FVector2D(2, 2), FLinearColor(0.5f, 0.5f, 0.5f, 0.5f * A));
+				Box(Out, Layer + 1, G, TopLeft, Size, FLinearColor(0.008f, 0.008f, 0.008f, 0.92f * A));
 				if (H.ZoneEnd > H.ZoneStart)
 				{
 					Box(Out, Layer + 2, G, TopLeft + FVector2D(Size.X * H.ZoneStart, 0.f), FVector2D(Size.X * (H.ZoneEnd - H.ZoneStart), Size.Y),
@@ -153,7 +154,7 @@ int32 UArenaCombatTextWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 					FLinearColor(1.f, 1.f, 1.f, A));
 				if (!H.MeterLabel.IsEmpty())
 				{
-					CenteredText(Out, Layer + 5, G, TopLeft + FVector2D(Size.X * 0.5f, Size.Y + 12.f), H.MeterLabel, Font(12.f),
+					CenteredText(Out, Layer + 5, G, TopLeft + FVector2D(Size.X * 0.5f, Size.Y + 12.f), H.MeterLabel, Font(14.f),
 						FLinearColor(0.9f, 0.9f, 0.9f, A));
 				}
 			}

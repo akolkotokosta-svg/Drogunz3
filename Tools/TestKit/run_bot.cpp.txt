@@ -1,0 +1,139 @@
+// TEMPORARY test: -herotest
+#include "CoreMinimal.h"
+#include "MCP_Test.h"
+#include "ArenaWeaponComponent.h"
+#include "Blueprint/UserWidget.h"
+#include "Containers/Ticker.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "Framework/Application/SlateApplication.h"
+#include "GameFramework/GameUserSettings.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Paths.h"
+#include "UObject/UObjectIterator.h"
+#include "UnrealClient.h"
+#include "Widgets/SWindow.h"
+#include "Widgets/Text/STextBlock.h"
+#include "ArenaCards.h"
+#include "ArenaWeaponData.h"
+#include "EngineUtils.h"
+#include "GameFramework/Character.h"
+static void FindText(TSharedRef<SWidget> W, const FString& S, TArray<TSharedRef<SWidget>>& Out)
+{
+	if (W->GetType() == TEXT("STextBlock") && StaticCastSharedRef<STextBlock>(W)->GetText().ToString().StartsWith(S)) Out.Add(W);
+	FChildren* C = W->GetChildren();
+	for (int32 i = 0; C && i < C->Num(); ++i) FindText(C->GetChildAt(i), S, Out);
+}
+static void ClickText(const FString& S, int32 Nth = 0)
+{
+	FSlateApplication& A = FSlateApplication::Get();
+	TArray<TSharedRef<SWidget>> L;
+	for (const TSharedRef<SWindow>& W : A.GetTopLevelWindows()) FindText(W, S, L);
+	UE_LOG(LogArenaWeapons, Log, TEXT("TEST click '%s' found %d"), *S, L.Num());
+	if (!L.IsValidIndex(Nth)) return;
+	const FGeometry& G = L[Nth]->GetTickSpaceGeometry();
+	const FVector2D P = G.LocalToAbsolute(G.GetLocalSize() * 0.5f);
+	TSet<FKey> Down; Down.Add(EKeys::LeftMouseButton);
+	A.ProcessMouseMoveEvent(FPointerEvent(0, 0, P, P, TSet<FKey>(), EKeys::Invalid, 0, FModifierKeysState()));
+	A.ProcessMouseButtonDownEvent(nullptr, FPointerEvent(0, 0, P, P, Down, EKeys::LeftMouseButton, 0, FModifierKeysState()));
+	A.ProcessMouseButtonUpEvent(FPointerEvent(0, 0, P, P, TSet<FKey>(), EKeys::LeftMouseButton, 0, FModifierKeysState()));
+}
+
+static double GN(const UObject* O, FName N) { const FProperty* P = O ? O->GetClass()->FindPropertyByName(N) : nullptr; if (auto* D = CastField<FDoubleProperty>(P)) return D->GetPropertyValue_InContainer(O); if (auto* F = CastField<FFloatProperty>(P)) return F->GetPropertyValue_InContainer(O); if (auto* I = CastField<FIntProperty>(P)) return I->GetPropertyValue_InContainer(O); return 0; }
+static void SN(UObject* O, FName N, double V) { FProperty* P = O ? O->GetClass()->FindPropertyByName(N) : nullptr; if (auto* D = CastField<FDoubleProperty>(P)) D->SetPropertyValue_InContainer(O, V); else if (auto* F = CastField<FFloatProperty>(P)) F->SetPropertyValue_InContainer(O, V); else if (auto* I = CastField<FIntProperty>(P)) I->SetPropertyValue_InContainer(O, (int32)V); }
+static struct FHeroTest { FHeroTest() { FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float Dt)
+{
+	static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("herotest"));
+	if (!bOn) return false;
+	UWorld* W = nullptr;
+	if (GEngine) for (const FWorldContext& C : GEngine->GetWorldContexts()) if (C.WorldType == EWorldType::Game) W = C.World();
+	APlayerController* PC = W ? W->GetFirstPlayerController() : nullptr;
+	UArenaWeaponComponent* A = UArenaWeaponComponent::OfPlayer(W);
+	if (!PC || !A) return true;
+	static const TCHAR* Decks[6] = { TEXT(""), TEXT("Deep Mags|Heavy Rounds|Twin Shot"),
+				TEXT("Deep Mags|Heavy Rounds|Twin Shot|Drone|Momentum|Giant Slayer|Deep Freeze|Hydra|Fourth Choice|Lucky Star|Death's Hand"),
+				TEXT("Deep Mags|Heavy Rounds|Twin Shot|Drone|Momentum|Giant Slayer|Deep Freeze|Hydra|Fourth Choice|Lucky Star|Death's Hand|Hydra|Undying|Flame Shield|Flame Shield|Regeneration|Deep Freeze|Assassin|Grandmaster|Barrier|Vitality|Heavy Rounds|Bullet Storm|Wildfire|Bullet Hell"),
+				TEXT("Deep Mags|Heavy Rounds|Twin Shot|Drone|Momentum|Giant Slayer|Deep Freeze|Hydra|Fourth Choice|Lucky Star|Death's Hand|Hydra|Undying|Flame Shield|Flame Shield|Regeneration|Deep Freeze|Assassin|Grandmaster|Barrier|Vitality|Heavy Rounds|Bullet Storm|Wildfire|Bullet Hell|Bullet Storm|Bullet Storm|Meteor|Gun Kata|Chilling Rounds|Drone|Drone|Twin Shot|Kindling|Giga Core|Death's Hand|Missile Swarm|Missile Swarm|Adrenaline|Volatile|Volatile|Bullet Hell|Bullet Hell|Undying|Meteor|Meteor|Grandmaster|Grandmaster|Deadeye|Overclock|Juggernaut|Juggernaut"),
+				TEXT("*") };
+	static float T = 0; T += FMath::Min(Dt, 0.1f);
+	ACharacter* Ch = Cast<ACharacter>(A->GetOwner());
+	AActor* Dir = nullptr; for (TActorIterator<AActor> It(W); It; ++It) if (It->GetClass()->GetName().Contains(TEXT("EndlessDirector"))) Dir = *It;
+	struct FS { const TCHAR* Name; int32 Floor, Room; double Run; int32 Deck, Weapon, Level, Giga; float Len; bool bBoss; };
+	static const FS S[] = {
+		{ TEXT("f1boss"), 1, 3, 230, 1, 13, 4, 1, 45, true },
+		{ TEXT("f3room"), 3, 1, 480, 2, 13, 10, 2, 40, false },
+		{ TEXT("f7room"), 7, 1, 1000, 3, 13, 18, 4, 40, false },
+		{ TEXT("f7bossPlasma"), 7, 3, 1040, 3, 13, 20, 5, 75, true },
+		{ TEXT("f7bossGL"), 7, 3, 1040, 3, 10, 20, 5, 75, true },
+		{ TEXT("f13room"), 13, 1, 1850, 4, 13, 20, 5, 60, false },
+		{ TEXT("f13bossPlasma"), 13, 3, 1850, 4, 13, 20, 5, 110, true },
+	};
+	static int32 I = -1; static float Start = 0, BossSeen = -1, Shot = -1; static double Hurt = 0, LastHP = -1; static TSet<TWeakObjectPtr<APawn>> Seen; static int32 Died = 0; static double MaxBoss = 0, RealHP = 100; static bool bShots = false; static int32 Stage = 0; static float Next = 0;
+	for (TObjectIterator<UUserWidget> It; It; ++It) if (It->IsInViewport() && It->GetClass()->GetName().Contains(TEXT("Comic"))) { It->RemoveFromParent(); UGameplayStatics::SetGamePaused(W, false); }
+	auto Snap = [&](const FString& N) { FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("%s/hero_%s.png"), *FPaths::ProjectSavedDir(), *N), true, false); };
+	if (T < 14.f) return true;
+	const bool bDone = I >= (int32)UE_ARRAY_COUNT(S);
+	auto Close = [&](const TCHAR* C) { for (TObjectIterator<UUserWidget> It; It; ++It) if (It->IsInViewport() && It->GetClass()->GetName().Contains(C)) { It->RemoveFromParent(); UGameplayStatics::SetGamePaused(W, false); } };
+	if (!bDone)
+	{
+		bool bNext = I < 0;
+		if (I >= 0)
+		{
+			Close(TEXT("UpgradeCards")); if (UGameplayStatics::IsGamePaused(W)) { A->CloseArmory(); UGameplayStatics::SetGamePaused(W, false); }
+			APawn* Boss = nullptr; int32 Alive = 0;
+			for (const TWeakObjectPtr<APawn>& E : A->GetEnemies()) if (E.IsValid()) { ++Alive; Seen.Add(E); if (E->GetClass()->GetName().Contains(TEXT("Boss"))) Boss = E.Get(); }
+			const double HP = GN(Ch, TEXT("Health")); if (LastHP > 0 && HP < LastHP) Hurt += LastHP - HP; LastHP = HP;
+			if (HP < 9000) { SN(Ch, TEXT("Health"), 10000); LastHP = -1; } Died = (int32)(Hurt / FMath::Max(1.0, RealHP));
+			if (APawn* E = Boss ? Boss : A->FindNearestEnemy(Ch->GetActorLocation(), 5000.f)) { const FVector To = E->GetActorLocation() - Ch->GetActorLocation(); PC->ConsoleCommand(FString::Printf(TEXT("Arena.Aim %f"), To.Rotation().Yaw)); const FVector D = To.GetSafeNormal2D(); Ch->AddMovementInput(FVector(-D.Y, D.X, 0) + D * (To.Size2D() > 700 ? 0.7f : -0.7f) + (FVector(2000, 0, 0) - Ch->GetActorLocation()).GetSafeNormal2D() * 0.6f); A->SetTriggerHeld(true); }
+			if (Boss && BossSeen < 0) BossSeen = T;
+			if (Boss) MaxBoss = FMath::Max(MaxBoss, GN(Boss, TEXT("MaxHP")));
+			static float LogAt = 0; if (T > LogAt) { LogAt = T + 10; FString Q; for (const TWeakObjectPtr<APawn>& E : A->GetEnemies()) if (E.IsValid() && Q.Len() < 120) Q += FString::Printf(TEXT("%s%.0f/%.0f "), *E->GetClass()->GetName().Mid(3, 8), GN(E.Get(), TEXT("Health")), GN(E.Get(), TEXT("MaxHP"))); UE_LOG(LogTemp, Warning, TEXT("HT %s t%.0f threat %.1f hp %.0f/%.0f alive %d: %s"), S[I].Name, T - Start, GN(Dir, TEXT("Threat")), HP, GN(Ch, TEXT("MaxHealth")), Alive, *Q); }
+			if (Shot < T && T - Start > 12 && Shot > 0) { Shot = -1; Snap(S[I].Name); }
+			const bool bKilled = S[I].bBoss && BossSeen > 0 && !Boss;
+			if (bKilled || T - Start > S[I].Len)
+			{
+				int32 Dead = 0; for (const TWeakObjectPtr<APawn>& E : Seen) Dead += E.IsValid() ? 0 : 1;
+				UE_LOG(LogTemp, Warning, TEXT("HT RESULT %s: %s after %.1f s, kills %d, hurt %.0f of max %.0f, would have died %d, bossHP %.0f"), S[I].Name, S[I].bBoss ? (bKilled ? TEXT("boss dead") : TEXT("BOSS ALIVE")) : TEXT("room"), T - (BossSeen > 0 ? BossSeen : Start), Dead, Hurt, RealHP, Died, MaxBoss);
+				bNext = true;
+			}
+		}
+		if (bNext)
+		{
+			A->SetTriggerHeld(false);
+			if (++I < (int32)UE_ARRAY_COUNT(S))
+			{
+				for (const TWeakObjectPtr<APawn>& E : TArray<TWeakObjectPtr<APawn>>(A->GetEnemies())) if (E.IsValid()) E->Destroy();
+				const FS& X = S[I];
+				A->DevResetBuild((EArenaWeapon)X.Weapon, X.Level, X.Giga);
+				SN(Ch, TEXT("MaxHealth"), 140); SN(Ch, TEXT("Health"), 140);
+				TArray<FString> L; FString(Decks[X.Deck]).ParseIntoArray(L, TEXT("|")); for (const FString& C : L) A->TakeCard(ArenaCards::FromName(C));
+				RealHP = GN(Ch, TEXT("MaxHealth")); SN(Ch, TEXT("MaxHealth"), 10000); SN(Ch, TEXT("Health"), 10000); SN(Dir, TEXT("Floor"), X.Floor); SN(Dir, TEXT("RoomInFloor"), X.Room); SN(Dir, TEXT("RunTime"), X.Run);
+				SN(Dir, TEXT("Pending"), 0); SN(Dir, TEXT("Depth"), (X.Floor - 1) * 4 + X.Room);
+				if (UFunction* F = Dir->FindFunction(TEXT("EnterGenerated"))) Dir->ProcessEvent(F, nullptr);
+				Start = T; BossSeen = -1; Hurt = 0; LastHP = -1; Seen.Reset(); Died = 0; MaxBoss = 0; Shot = 1;
+			}
+			Next = T + 1;
+		}
+		return true;
+	}
+	if (T < Next) return true;
+	switch (Stage++)
+	{
+	case 0: A->DevResetBuild(EArenaWeapon::Plasma, 20, 5); A->OpenArmory(); Next = T + 1.5f; break;
+	case 1: Snap(TEXT("armory")); Next = T + 1; break;
+	case 2: ClickText(TEXT("REROLL")); Next = T + 1; break;
+	case 3: Snap(TEXT("armory2")); Next = T + 1; break;
+	case 4: A->ChooseOffer(A->GetOffers().IndexOfByPredicate([](const FArenaArmoryOffer& O) { return O.Kind == FArenaArmoryOffer::EKind::Spec; }), 0); for (int32 k = 0; k < 4; ++k) { A->TakeCard(EArenaCard::QuickTrigger); A->TakeCard(EArenaCard::RapidFire); A->TakeCard(EArenaCard::HeavyRounds); A->TakeCard(EArenaCard::Hydra); } A->TakeCard(EArenaCard::FocusGunplay); UE_LOG(LogTemp, Warning, TEXT("HT gunplay points %d"), A->SchoolPoints(EArenaSchool::Gunplay)); Close(TEXT("UpgradeCards")); PC->ConsoleCommand(TEXT("Dev.Cards")); Next = T + 1.5f; break;
+	case 5: while (A->GetCardRerolls() > 0) A->RerollCardOffer(); ClickText(TEXT("REROLL")); Next = T + 1; break;
+	case 6: Snap(TEXT("cards")); Next = T + 1; break;
+	case 7: A->ChooseCard(0); Close(TEXT("UpgradeCards")); UGameplayStatics::SetGamePaused(W, false); Next = T + 1; break;
+	case 8: SN(Ch, TEXT("MaxHealth"), 100); SN(Ch, TEXT("Health"), 100); case 9: case 10: case 11: case 12: SN(Ch, TEXT("LastHitTime"), -100); UGameplayStatics::ApplyDamage(Ch, 99999, nullptr, nullptr, nullptr); Next = T + 4; break;
+	case 13: Next = T + 3; break;
+	case 14: Snap(TEXT("results")); Next = T + 1.5f; break;
+	default: FPlatformMisc::RequestExit(false); return false;
+	}
+	return true;
+})); } } GHeroTest;

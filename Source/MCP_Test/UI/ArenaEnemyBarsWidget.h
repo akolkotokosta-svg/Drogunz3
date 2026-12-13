@@ -46,6 +46,8 @@ private:
 		float Trail = 1.f;
 		float Alpha = 1.f;
 		bool bElite = false;
+		FString Status;         // FROZEN, SLOWED, BURNING...
+		FLinearColor StatusColor = FLinearColor::White;
 	};
 
 	void UpdateBossBar(float Now, float Dt);

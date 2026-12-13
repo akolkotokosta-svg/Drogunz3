@@ -1,0 +1,58 @@
+// TEMPORARY test: -herotest
+#include "CoreMinimal.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
+#include "Containers/Ticker.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "Engine/PointLight.h"
+#include "Components/PointLightComponent.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Paths.h"
+#include "Misc/App.h"
+#include "UnrealClient.h"
+static struct FHeroTest
+{
+	float T = 0; TWeakObjectPtr<ACameraActor> Cam;
+	FHeroTest()
+	{
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float Dt)
+		{
+			static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("herotest"));
+			if (!bOn) return false;
+			UWorld* W = nullptr;
+			if (GEngine) for (const FWorldContext& C : GEngine->GetWorldContexts()) if (C.WorldType == EWorldType::Game) W = C.World();
+			APlayerController* PC = W ? W->GetFirstPlayerController() : nullptr;
+			ACharacter* Ch = PC ? Cast<ACharacter>(PC->GetPawn()) : nullptr;
+			if (!Ch) return true;
+			T += Dt;
+			// 8 cases, 3 pictures each, in slow motion. Cards stay, so the plain ones come first.
+			static const TCHAR* Cmd[] = { TEXT("Arena.GiveWeapon Laser"), TEXT("Arena.Giga"), TEXT("Arena.GiveWeapon Sniper"), TEXT("Dev.Card Ricochet 3"), TEXT("Arena.Giga"), TEXT("Arena.GiveWeapon Railgun"), TEXT("Arena.GiveWeapon Laser"), TEXT("Arena.GiveWeapon Pistol") };
+			const float Real = FApp::GetDeltaTime(); static float R = 0; R += Real;
+			{ TArray<AActor*> Q; UGameplayStatics::GetAllActorsOfClass(W, APawn::StaticClass(), Q); int32 k = 0; for (AActor* A : Q) if (A != Ch && A->GetName().Contains(TEXT("Enemy"))) {
+				for (const TCHAR* Nm : { TEXT("Health"), TEXT("MaxHP") }) { if (FDoubleProperty* D = FindFProperty<FDoubleProperty>(A->GetClass(), Nm)) D->SetPropertyValue_InContainer(A, 1e7); else if (FFloatProperty* F = FindFProperty<FFloatProperty>(A->GetClass(), Nm)) F->SetPropertyValue_InContainer(A, 1e7f); }
+				if (R > 16.f) { static TMap<TWeakObjectPtr<AActor>, FVector> Spot; if (!Spot.Contains(A)) Spot.Add(A, FVector(Ch->GetActorLocation().X, Ch->GetActorLocation().Y, A->GetActorLocation().Z) + FRotator(0, k * 137.f, 0).Vector() * (350.f + 60.f * k)); A->SetActorLocation(Spot[A]); } ++k; } }
+
+			if (R < 40.f) { if (R > 4.f) { static bool b = false; if (!b) { b = true; PC->ConsoleCommand(TEXT("Dev.God 1")); PC->ConsoleCommand(TEXT("Dev.NextWave")); } } return true; }
+			const float P0 = R - 40.f; const int32 I = 2 + int32(P0 / 6.f); const float P = P0 - (I - 2) * 6.f;
+			if (I >= 6) { FPlatformMisc::RequestExit(false); return false; }
+			static int32 Last = -1, Shot = -1;
+			if (I != Last) { Last = I; UGameplayStatics::SetGlobalTimeDilation(W, 1.f); PC->ConsoleCommand(Cmd[I]); PC->ConsoleCommand(TEXT("Arena.Fire 0")); }
+			// aim at the nearest enemy
+			TArray<AActor*> All; UGameplayStatics::GetAllActorsOfClass(W, APawn::StaticClass(), All); float Best = 1e9f, Yaw = 30.f; int32 N = 0;
+			for (AActor* A : All) if (A != Ch && A->GetName().Contains(TEXT("Enemy"))) { ++N; const float D = FVector::Dist2D(A->GetActorLocation(), Ch->GetActorLocation()); if (D < Best) { Best = D; Yaw = (A->GetActorLocation() - Ch->GetActorLocation()).Rotation().Yaw; } }
+			if (I < 2 || I >= 6) { Yaw = P * 70.f; Ch->AddMovementInput(FRotator(0, Yaw + 90, 0).Vector()); } // laser: sweep and run
+			PC->ConsoleCommand(FString::Printf(TEXT("Arena.Aim %f"), Yaw));
+			if (P > 1.5f) { PC->ConsoleCommand(I == 5 && P > 3.4f ? TEXT("Arena.Fire 0") : TEXT("Arena.Fire 1")); }
+			const bool bInstant = I >= 2 && I <= 5;
+			if (P > 1.5f && bInstant) { UGameplayStatics::SetGlobalTimeDilation(W, .25f); if (I == 5) UGameplayStatics::SetGlobalTimeDilation(W, 1.f); }
+			const float At[3] = { bInstant ? 1.75f : 2.2f, 3.48f, 5.2f };
+			for (int32 k = 0; k < 3; ++k) if (P > At[k] && Shot < I * 3 + k) { Shot = I * 3 + k; UE_LOG(LogTemp, Display, TEXT("SK_Hero shot %d enemies %d"), Shot, N); FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("%s/hero_%02d.png"), *FPaths::ProjectSavedDir(), Shot), false, false); }
+			return true;
+		}));
+	}
+} GHeroTest;
+

@@ -57,6 +57,37 @@ enum class EArenaWeaponFamily : uint8
 	Melee
 };
 
+/** Proc mechanics of mastery LV 11-20 and the Endless cards (behaviour in ArenaWeaponCards.cpp). */
+struct FArenaProcs
+{
+	float Soul = 0.f;      // damage per kill with the weapon, for the run
+	float Frenzy = 0.f;    // fire rate per kill, 4 s, 5 stacks
+	float Mark = 0.f;      // hit enemies take this much more for 3 s
+	float Static = 0.f;    // chance to arc lightning
+	float Freeze = 0.f;    // chance to freeze solid
+	float BurnHit = 0.f;   // share of the hit dealt again as fire
+	float HitJump = 0.f;   // share of the hit that jumps to a second enemy
+	float Overkill = 0.f;  // share of spare kill damage that hits 2 neighbours
+	int32 RingEvery = 0;   // every Nth shot fires a ring of bullets
+	int32 NovaKills = 0;   // every Nth kill explodes
+	bool bHoming = false;
+
+	void Combine(const FArenaProcs& O)
+	{
+		Soul += O.Soul;
+		Frenzy += O.Frenzy;
+		Mark += O.Mark;
+		Static += O.Static;
+		Freeze += O.Freeze;
+		BurnHit += O.BurnHit;
+		HitJump += O.HitJump;
+		Overkill += O.Overkill;
+		if (O.RingEvery > 0) RingEvery = RingEvery > 0 ? FMath::Min(RingEvery, O.RingEvery) : O.RingEvery;
+		if (O.NovaKills > 0) NovaKills = NovaKills > 0 ? FMath::Min(NovaKills, O.NovaKills) : O.NovaKills;
+		bHoming |= O.bHoming;
+	}
+};
+
 /** Multiplicative / additive modifiers. Mastery steps, variants and the player's cards all use this. */
 struct FArenaWeaponMods
 {
@@ -92,6 +123,7 @@ struct FArenaWeaponMods
 	float OpenerBonus = 0.f;      // extra damage against unhurt enemies
 	int32 ChainOnCrit = 0;        // crits arc to this many enemies for 60 % damage
 	float KillHeal = 0.f;         // HP per kill
+	FArenaProcs Procs;
 
 	void Combine(const FArenaWeaponMods& O)
 	{
@@ -126,6 +158,7 @@ struct FArenaWeaponMods
 		OpenerBonus += O.OpenerBonus;
 		ChainOnCrit += O.ChainOnCrit;
 		KillHeal += O.KillHeal;
+		Procs.Combine(O.Procs);
 	}
 };
 
@@ -173,16 +206,21 @@ struct FArenaWeaponStats
 	float OpenerBonus = 0.f;
 	int32 ChainOnCrit = 0;
 	float KillHeal = 0.f;
+	FArenaProcs Procs;
 };
 
 /** Per weapon, kept for the whole run even after the weapon is dropped. */
 struct FArenaWeaponProgress
 {
-	int32 Level = 0;   // mastery level 0..5
+	int32 Level = 0;   // mastery level 0..20
 	float XP = 0.f;    // damage dealt with this weapon
 	bool bGiga = false;   // Giga tier >= 1 (kept for the tier-I behaviour checks)
-	int32 GigaTier = 0;   // 0 none, 1 GIGA, 2 OVERDRIVE, 3 APEX
+	int32 GigaTier = 0;   // 0 none, 1 GIGA, 2 OVERDRIVE, 3 APEX, 4 ASCENDED, 5 DIVINE
 	int32 Variant = 0;
+	// After mastery 20 (2026-12-07)
+	int32 Stars = 0;        // +3 % damage each, no limit
+	float NextStar = 0.f;   // XP the next star needs
+	int32 Spec[4] = {};     // EArenaSpec ranks: Devastation, Tempest, Dominion (max 5), Eternal (no limit)
 	bool bEverOwned = false;
 };
 
@@ -220,4 +258,17 @@ struct FArenaRunMods
 	int32 ExtraArmoryCards = 0;   // ARMORY PLUS / ARMORY EXPANSION
 	int32 GigaLevelOffset = 0;    // GIGA INSIGHT (-1)
 	int32 StartMastery = 0;       // MASTERY MEMORY: weapons start at this mastery level
+	// Milestone unlocks (2026-12-07)
+	float DamageMult = 1.f;
+	float CritMultAdd = 0.f;
+	float ReloadMult = 1.f;
+	float RadiusMult = 1.f;
+	float LessHarm = 0.f;         // share of every hit that is healed back
+	float GigaCharge = 0.f;       // extra Giga Mode charge speed
+	float BossDamage = 0.f;       // extra damage to elites and bosses
+	float Luck = 0.f;             // Epic / Legendary cards, in percent points like LUCKY STAR
+	float Regen = 0.f;            // HP per second
+	bool bFourthCard = false;
+	TSet<int32> UnlockedCards;    // EArenaCard ids of milestone cards
+	float WeaponPower[(int32)EArenaWeapon::Count] = {}; // extra damage per weapon
 };

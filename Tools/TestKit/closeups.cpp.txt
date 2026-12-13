@@ -1,0 +1,63 @@
+// TEMPORARY test: -herotest
+#include "CoreMinimal.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
+#include "Containers/Ticker.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "Engine/PointLight.h"
+#include "Components/PointLightComponent.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Paths.h"
+#include "UnrealClient.h"
+static struct FHeroTest
+{
+	float T = 0; TWeakObjectPtr<ACameraActor> Cam;
+	FHeroTest()
+	{
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float Dt)
+		{
+			static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("herotest"));
+			if (!bOn) return false;
+			UWorld* W = nullptr;
+			if (GEngine) for (const FWorldContext& C : GEngine->GetWorldContexts()) if (C.WorldType == EWorldType::Game) W = C.World();
+			APlayerController* PC = W ? W->GetFirstPlayerController() : nullptr;
+			ACharacter* Ch = PC ? Cast<ACharacter>(PC->GetPawn()) : nullptr;
+			if (!Ch) return true;
+			T += Dt;
+			// weapon, camera side (-1 left, 1 right, 0 top), move yaw (-1 none), aim turn
+			struct FS { const TCHAR* G; int32 Side; float Move; bool bFire; };
+			static const FS S[] = {
+				{TEXT("Pistol"),1,-1,0},{TEXT("Pistol"),-1,-1,0},{TEXT("Pistol"),1,0,0},{TEXT("Revolver"),0,-1,0},{TEXT("SMG"),1,-1,0},{TEXT("SMG"),-1,-1,0},{TEXT("AssaultRifle"),1,-1,0},
+				{TEXT("AssaultRifle"),-1,-1,0},{TEXT("AssaultRifle"),0,-1,0},{TEXT("AssaultRifle"),1,0,0},{TEXT("AssaultRifle"),-1,90,0},{TEXT("AssaultRifle"),1,180,0},{TEXT("AssaultRifle"),-1,270,0},{TEXT("AssaultRifle"),-1,45,0},
+				{TEXT("Shotgun"),1,-1,0},{TEXT("Shotgun"),-1,-1,1},{TEXT("DoubleBarrel"),1,-1,0},{TEXT("Sniper"),1,-1,0},{TEXT("Sniper"),-1,-1,0},{TEXT("Minigun"),1,-1,1},{TEXT("Laser"),-1,-1,0},
+				{TEXT("Rocket"),1,-1,0},{TEXT("Rocket"),-1,-1,0},{TEXT("GrenadeLauncher"),1,-1,0},{TEXT("Flamethrower"),1,-1,0},{TEXT("Railgun"),1,-1,0},{TEXT("Plasma"),1,-1,0},{TEXT("Plasma"),0,135,0} };
+			const float Start = 4.f, Step = 1.8f;
+			if (T < Start) return true;
+			const int32 I = FMath::FloorToInt((T - Start) / Step);
+			if (I >= UE_ARRAY_COUNT(S)) { FPlatformMisc::RequestExit(false); return false; }
+			const float P = T - Start - I * Step;
+			static int32 Last = -1, Shot = -1; static FVector Home;
+			if (!Cam.IsValid())
+			{
+				Home = Ch->GetActorLocation();
+				PC->ConsoleCommand(TEXT("Dev.God"));
+				Cam = W->SpawnActor<ACameraActor>(); Cam->GetCameraComponent()->SetFieldOfView(45); Cam->GetCameraComponent()->bConstrainAspectRatio = false;
+				for (int32 k = 0; k < 2; ++k) { APointLight* L = W->SpawnActor<APointLight>(); L->SetMobility(EComponentMobility::Movable); L->PointLightComponent->SetIntensity(2500); L->PointLightComponent->SetAttenuationRadius(900); L->AttachToActor(Cam.Get(), FAttachmentTransformRules::SnapToTargetNotIncludingScale); L->SetActorRelativeLocation(FVector(-20, k ? 120 : -120, 60)); }
+			}
+			if (I != Last) { if (Last < 0 || FCString::Strcmp(S[Last].G, S[I].G)) PC->ConsoleCommand(FString(TEXT("Arena.GiveWeapon ")) + S[I].G); Last = I; Ch->SetActorLocation(Home); }
+			PC->SetViewTarget(Cam.Get()); PC->ConsoleCommand(TEXT("Arena.Aim 0"));
+			{ TArray<AActor*> All; UGameplayStatics::GetAllActorsOfClass(W, APawn::StaticClass(), All); for (AActor* A : All) if (A != Ch && A->GetName().Contains(TEXT("Enemy"))) { A->SetActorHiddenInGame(true); A->CustomTimeDilation = 0.f; A->SetActorEnableCollision(false); } }
+			const FVector At = Ch->GetActorLocation() + FVector(15, 0, 10);
+			const FVector From = At + (S[I].Side == 0 ? FVector(-60, 30, 380) : FVector(150, S[I].Side * 270.f, 90));
+			Cam->SetActorLocationAndRotation(From, (At - From).Rotation());
+			if (S[I].Move >= 0 && P > 0.6f) Ch->AddMovementInput(FRotator(0, S[I].Move, 0).Vector());
+			PC->ConsoleCommand(S[I].bFire && P > 1.f ? TEXT("Arena.Fire 1") : TEXT("Arena.Fire 0"));
+			if (P > 1.35f && Shot != I) { Shot = I; FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("%s/hero_%02d.png"), *FPaths::ProjectSavedDir(), I), false, false); }
+			return true;
+		}));
+	}
+} GHeroTest;

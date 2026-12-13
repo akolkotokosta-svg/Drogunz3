@@ -226,14 +226,14 @@ FString UArenaHubWidget::LoadoutSummary() const
 	UArenaProgressionSubsystem* P = Progression();
 	if (!P) return FString();
 	const FArenaWeaponDef& Sel = ArenaWeaponData::Get(P->GetSelectedWeapon());
-	FString S = FString::Printf(TEXT("WEAPON:  %s\n%s\n\nSTARTING UPGRADES  (%d slots)\n"), *Sel.Name, *Sel.ReloadDesc, UArenaProgressionSubsystem::MaxEquipped);
+	FString S = FString::Printf(TEXT("WEAPON:  %s\n%s\n\nSTARTING UPGRADES  (%d slots)\n"), *Sel.Name, *Sel.ReloadDesc, P->SlotCount());
 	int32 SlotNum = 0;
 	for (const FArenaUpgradeInfo& U : P->GetUpgrades())
 	{
 		if (!U.bEquipped) continue;
 		S += FString::Printf(TEXT("%d.  %s  LV %d\n     %s\n"), ++SlotNum, *U.Name, U.Level, *U.ValueText);
 	}
-	while (SlotNum < UArenaProgressionSubsystem::MaxEquipped)
+	while (SlotNum < P->SlotCount())
 	{
 		S += FString::Printf(TEXT("%d.  (empty)\n"), ++SlotNum);
 	}
@@ -364,7 +364,8 @@ void UArenaHubWidget::HandleCard(EArenaHubCardKind Kind, int32 Index, bool bActi
 		const TArray<FArenaUpgradeInfo> All = P->GetUpgrades();
 		if (!All.IsValidIndex(Index)) return;
 		const FArenaUpgradeInfo& I = All[Index];
-		if (I.Level == 0 || bAction)
+		if (!I.Locked.IsEmpty()) Message(TEXT("Locked: ") + I.Locked, Muted);
+		else if (I.Level == 0 || bAction)
 		{
 			if (I.Level >= I.MaxLevel) Message(FString::Printf(TEXT("%s is at max level"), *I.Name), Muted);
 			else if (P->TryBuyUpgradeLevel(I.Upgrade)) Message(FString::Printf(TEXT("%s is now level %d"), *I.Name, I.Level + 1), Good);
@@ -375,8 +376,15 @@ void UArenaHubWidget::HandleCard(EArenaHubCardKind Kind, int32 Index, bool bActi
 			const int32 R = P->ToggleEquipUpgrade(I.Upgrade);
 			if (R == 1) Message(FString::Printf(TEXT("%s equipped"), *I.Name), Gold);
 			else if (R == 2) Message(FString::Printf(TEXT("%s removed"), *I.Name), Muted);
-			else Message(TEXT("All 3 slots are full: remove an upgrade first"), Bad);
+			else Message(FString::Printf(TEXT("All %d slots are full: remove an upgrade first"), P->SlotCount()), Bad);
 		}
+	}
+	else if (Index >= (int32)EArenaBoost::Count + (int32)EArenaPerk::Count)
+	{
+		const EArenaLegacy L = (EArenaLegacy)FMath::Clamp(Index - (int32)EArenaBoost::Count - (int32)EArenaPerk::Count, 0, (int32)EArenaLegacy::Count - 1);
+		const FArenaLegacyInfo I = P->GetLegacy(L);
+		if (P->TryBuyLegacy(L)) Message(FString::Printf(TEXT("%s is now level %d"), *I.Name, I.Level + 1), Good);
+		else Message(FString::Printf(TEXT("Not enough shards: the next level costs %d"), I.Cost), Bad);
 	}
 	else if (Index >= (int32)EArenaBoost::Count)
 	{
@@ -385,6 +393,7 @@ void UArenaHubWidget::HandleCard(EArenaHubCardKind Kind, int32 Index, bool bActi
 		if (!All.IsValidIndex(Pi)) return;
 		const FArenaPerkInfo& I = All[Pi];
 		if (I.bOwned) Message(FString::Printf(TEXT("%s is already yours"), *I.Name), Muted);
+		else if (!I.Locked.IsEmpty()) Message(TEXT("Locked: ") + I.Locked, Muted);
 		else if (P->TryBuyPerk(I.Perk)) Message(FString::Printf(TEXT("%s unlocked forever"), *I.Name), Good);
 		else Message(FString::Printf(TEXT("Not enough shards: %s costs %d"), *I.Name, I.Cost), Bad);
 	}
@@ -394,6 +403,7 @@ void UArenaHubWidget::HandleCard(EArenaHubCardKind Kind, int32 Index, bool bActi
 		if (!All.IsValidIndex(Index)) return;
 		const FArenaBoostInfo& I = All[Index];
 		if (I.bReady) Message(FString::Printf(TEXT("%s is already ready for your next run"), *I.Name), Muted);
+		else if (!I.Locked.IsEmpty()) Message(TEXT("Locked: ") + I.Locked, Muted);
 		else if (P->TryBuyBoost(I.Boost)) Message(FString::Printf(TEXT("%s ready for your next run"), *I.Name), Good);
 		else Message(FString::Printf(TEXT("Not enough shards: %s costs %d"), *I.Name, I.Cost), Bad);
 	}
@@ -456,6 +466,7 @@ void UArenaHubWidget::OnMapButton()
 	if (!P) return;
 	const FName Dunes = UArenaProgressionSubsystem::LevelDunes;
 	const FName Facility = UArenaProgressionSubsystem::LevelFacility;
+	if (!UArenaProgressionSubsystem::bDunesOpen) return; // the hub face shows the work in progress pop-up
 	if (!P->IsLevelUnlocked(Dunes))
 	{
 		if (P->TryUnlockLevel(Dunes))
@@ -483,7 +494,7 @@ void UArenaHubWidget::RefreshMap()
 	const UArenaProgressionSubsystem* P = Progression();
 	if (!MapText || !P) return;
 	const FName Dunes = UArenaProgressionSubsystem::LevelDunes;
-	const FString Text = P->IsLevelUnlocked(Dunes)
+	const FString Text = !UArenaProgressionSubsystem::bDunesOpen || P->IsLevelUnlocked(Dunes)
 		? FString::Printf(TEXT("LEVEL: %s  >"), *UArenaProgressionSubsystem::LevelDisplayName(P->GetSelectedLevel()))
 		: FString::Printf(TEXT("THE DUNES  -  UNLOCK %d"), UArenaProgressionSubsystem::DunesCost);
 	MapText->SetText(FText::FromString(Text));

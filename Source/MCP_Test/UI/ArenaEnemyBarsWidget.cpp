@@ -1,5 +1,8 @@
 #include "ArenaEnemyBarsWidget.h"
 #include "UI/DrogunzStyle.h"
+#include "UI/DrogUI.h"
+#include "Weapons/ArenaMonster.h"
+#include "Weapons/ArenaWeaponComponent.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/ProgressBar.h"
@@ -178,6 +181,17 @@ void UArenaEnemyBarsWidget::NativeTick(const FGeometry& MyGeometry, float InDelt
 		Bar.Trail = S.Trail;
 		Bar.Alpha = S.Alpha;
 		Bar.bElite = Candidates[i].bElite;
+		if (const UArenaWeaponComponent* W = Player ? Player->FindComponentByClass<UArenaWeaponComponent>() : nullptr)
+		{
+			const FArenaStatus St = W->StatusOf(E);
+			auto Say = [&](bool b, const TCHAR* Text, const FLinearColor& C) { if (b && Bar.Status.IsEmpty()) { Bar.Status = Text; Bar.StatusColor = C; } };
+			Say(St.bFrozen, TEXT("FROZEN"), FLinearColor(0.45f, 0.9f, 1.f));
+			Say(St.bShocked, TEXT("SHOCKED"), FLinearColor(0.5f, 0.7f, 1.f));
+			Say(St.bSlowed, TEXT("SLOWED"), FLinearColor(0.45f, 0.8f, 1.f));
+			Say(St.bBurning, TEXT("BURNING"), FLinearColor(1.f, 0.4f, 0.06f));
+			Say(St.bBleeding, TEXT("BLEEDING"), FLinearColor(1.f, 0.08f, 0.06f));
+			Say(St.bMarked, TEXT("MARKED"), FLinearColor(1.f, 0.2f, 0.15f));
+		}
 		DrawList.Add(Bar);
 	}
 
@@ -210,7 +224,7 @@ void UArenaEnemyBarsWidget::UpdateBossBar(float Now, float Dt)
 	{
 		Bar->SetPercent(BossState.Shown); // smooth fill (the Blueprint only updates it 4x a second)
 	}
-	bBossChunkVisible = BossBarWidget.IsValid() && BossState.Trail > BossState.Shown + 0.002f;
+	bBossChunkVisible = false; // the HUD draws the boss bar itself
 	BossChunkFrom = BossState.Shown;
 	BossChunkTo = BossState.Trail;
 }
@@ -220,19 +234,18 @@ int32 UArenaEnemyBarsWidget::NativePaint(const FPaintArgs& Args, const FGeometry
 {
 	int32 Layer = Super::NativePaint(Args, G, MyCullingRect, Out, LayerId, InWidgetStyle, bParentEnabled) + 1;
 
-	const float H = 7.f;
-	const FLinearColor Gold = DrogunzStyle::Mono(FLinearColor(1.f, 0.78f, 0.2f));
-	const FSlateFontInfo TagFont = FCoreStyle::GetDefaultFontStyle("Bold", 7);
+	const float H = 4.f;
+	const FSlateFontInfo TagFont = Drog::Font(10.f, Drog::EFace::Semi, 160);
 
 	for (const FDrawBar& B : DrawList)
 	{
 		const float A = B.Alpha;
 		const float W = B.Width;
 		const FVector2D TopLeft(B.Pos.X - W * 0.5f, B.Pos.Y - H * 0.5f);
-		const float Frame = B.bElite ? 2.f : 1.f;
+		const float Frame = 1.f;
 		// frame
 		Box(Out, Layer, G, TopLeft - FVector2D(Frame), FVector2D(W + 2 * Frame, H + 2 * Frame),
-			(B.bElite ? Gold : FLinearColor(0.f, 0.f, 0.f, 1.f)) * FLinearColor(1, 1, 1, 0.9f * A));
+			FLinearColor(0.f, 0.f, 0.f, 0.9f * A));
 		// background
 		Box(Out, Layer + 1, G, TopLeft, FVector2D(W, H), FLinearColor(0.05f, 0.02f, 0.02f, 0.85f * A));
 		// damage chunk (lagging)
@@ -246,11 +259,23 @@ int32 UArenaEnemyBarsWidget::NativePaint(const FPaintArgs& Args, const FGeometry
 		Box(Out, Layer + 3, G, TopLeft, FVector2D(W * B.Fill, H), Fill * FLinearColor(1, 1, 1, A));
 		// top highlight
 		Box(Out, Layer + 4, G, TopLeft, FVector2D(W * B.Fill, 2.f), FLinearColor(1.f, 0.6f, 0.5f, 0.35f * A));
+		if (!B.Status.IsEmpty())
+		{
+			FSlateDrawElement::MakeText(Out, Layer + 5, G.ToPaintGeometry(FVector2D(90.f, 16.f), FSlateLayoutTransform(TopLeft + FVector2D(W * 0.5f - B.Status.Len() * 4.4f, 6.f))),
+				B.Status, TagFont, ESlateDrawEffect::None, B.StatusColor * FLinearColor(1.f, 1.f, 1.f, A));
+		}
 		if (B.bElite)
 		{
+			const FLinearColor EliteGold = Drog::Color(Drog::ECat::Gold) * FLinearColor(1.f, 1.f, 1.f, A);
+			const FVector2D Gem(12.f, 12.f);
+			for (int32 Side = 0; Side < 2; ++Side)
+			{
+				FSlateDrawElement::MakeBox(Out, Layer + 5, G.ToPaintGeometry(Gem, FSlateLayoutTransform(TopLeft + FVector2D(Side * W, H * 0.5f) - Gem * 0.5f)),
+					Drog::Img(TEXT("T_Icon_Shard")), ESlateDrawEffect::None, EliteGold);
+			}
 			FSlateDrawElement::MakeText(Out, Layer + 5,
-				G.ToPaintGeometry(FVector2D(60.f, 12.f), FSlateLayoutTransform(TopLeft + FVector2D(0.f, -13.f))),
-				FString(TEXT("ELITE")), TagFont, ESlateDrawEffect::None, Gold * FLinearColor(1, 1, 1, A));
+				G.ToPaintGeometry(FVector2D(80.f, 16.f), FSlateLayoutTransform(TopLeft + FVector2D(W * 0.5f - 24.f, -19.f))),
+				FString(TEXT("ELITE")), TagFont, ESlateDrawEffect::None, EliteGold);
 		}
 	}
 
